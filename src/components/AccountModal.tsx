@@ -64,13 +64,22 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const [tagsText, setTagsText] = useState(
     (editing?.tags || (cloningFrom ? [...cloningFrom.tags, "分身"] : ["主力"])).join(", ")
   );
-  const [quotaMode, setQuotaMode] = useState<QuotaMode>(seed?.quotaMode || "currency");
+  const [quotaMode, setQuotaMode] = useState<QuotaMode>(
+    seed?.quotaMode || (defaultPid === "antigravity" || defaultPid === "github_copilot" ? "percentage" : "currency")
+  );
   const [currency, setCurrency] = useState(
     seed?.currency || matchedSpec?.defaultCurrency || "USD"
   );
   const [total, setTotal] = useState(seed?.total?.toString() || "");
   const [remaining, setRemaining] = useState(editing?.remaining?.toString() || "");
-  const [resetPolicy, setResetPolicy] = useState<ResetPolicy>(seed?.resetPolicy || "none");
+  const [resetPolicy, setResetPolicy] = useState<ResetPolicy>(
+    seed?.resetPolicy ||
+      (defaultPid === "antigravity" || defaultPid === "claude_code" || defaultPid === "codex_cli"
+        ? "rolling_hours"
+        : defaultPid === "github_copilot"
+        ? "monthly"
+        : "none")
+  );
   const [resetHours, setResetHours] = useState(
     (seed?.resetIntervalHours || 5).toString()
   );
@@ -135,6 +144,10 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       } else if (spec.id === "github_copilot") {
         setQuotaMode("percentage");
         setResetPolicy("monthly");
+      } else if (spec.id === "antigravity") {
+        setQuotaMode("percentage");
+        setResetPolicy("rolling_hours");
+        setResetHours("5");
       }
     }
   };

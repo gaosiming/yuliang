@@ -1,3 +1,4 @@
+mod antigravity;
 mod bridge;
 mod live2d;
 mod models;
@@ -117,6 +118,8 @@ async fn import_discovered_accounts(
                 (QuotaMode::UnlimitedLocal, ResetPolicy::None, None, None, None)
             } else if item.provider_id == "github_copilot" {
                 (QuotaMode::Percentage, ResetPolicy::Monthly, None, None, None)
+            } else if item.provider_id == "antigravity" {
+                (QuotaMode::Percentage, ResetPolicy::RollingHours, Some(5), None, None)
             } else {
                 (QuotaMode::Currency, ResetPolicy::None, None, None, None)
             };
@@ -283,6 +286,7 @@ async fn add_account(
         || record.profile_dir.is_some()
         || record.custom_probe.is_some()
         || record.category == ProviderCategory::LocalEngine
+        || record.provider_id == "antigravity"
     {
         refresh_account_quota(&mut record, secret.as_deref(), settings.offline_mode).await;
     }

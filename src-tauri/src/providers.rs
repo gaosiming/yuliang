@@ -2,6 +2,7 @@ use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION};
 use serde_json::Value;
 
+use crate::antigravity::probe_antigravity_local;
 use crate::models::{
     AccountRecord, CustomProbeConfig, HealthStatus, ProviderCategory, QuotaMode, ResetPolicy,
     SyncMode,
@@ -145,6 +146,48 @@ pub async fn refresh_account_quota(
     // Local engines (Ollama / LM Studio)
     if account.category == ProviderCategory::LocalEngine {
         refresh_local_engine(&client, account).await;
+        return;
+    }
+
+    // Antigravity (agy CLI / Antigravity IDE & App): local Connect-RPC quota probe
+    if account.provider_id == "antigravity" {
+        let pdir = account
+            .profile_dir
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(expand_tilde);
+        match probe_antigravity_local(pdir.as_deref()).await {
+            Ok(snap) => {
+                account.quota_mode = QuotaMode::Percentage;
+                account.currency = "%".to_string();
+                account.remaining = Some(round4(snap.remaining_pct));
+                account.total = Some(100.0);
+                account.used = Some(round4((100.0 - snap.remaining_pct).max(0.0)));
+                account.remaining_pct = Some(round4(snap.remaining_pct));
+                if let Some(reset) = snap.next_reset_at {
+                    account.next_reset_at = Some(reset);
+                }
+                if snap.has_five_hour_window && account.reset_policy == ResetPolicy::None {
+                    account.reset_policy = ResetPolicy::RollingHours;
+                    account.reset_interval_hours = Some(5);
+                }
+                if !snap.summary_note.is_empty() {
+                    account.notes = Some(snap.summary_note);
+                }
+                if !account.sources.contains(&snap.source_detail) {
+                    account.sources.push(snap.source_detail);
+                }
+                account.sync_mode = SyncMode::LiveApi;
+                account.last_synced_at = Some(Utc::now().to_rfc3339());
+                account.last_error = None;
+                recompute_pct_and_health(account);
+            }
+            Err(err) => {
+                account.last_error = Some(err);
+                account.sync_mode = SyncMode::OfflineCached;
+                account.health = HealthStatus::OfflineCached;
+            }
+        }
         return;
     }
 

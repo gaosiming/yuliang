@@ -153,12 +153,12 @@ export const ScanModal: React.FC<ScanModalProps> = ({ onClose, onImported }) => 
               {
                 key: "scanCodingTools" as const,
                 title: "AI 编程工具与本地日志",
-                desc: "Claude Code, Codex CLI, Gemini CLI, Copilot, Continue, OpenCode",
+                desc: "Claude Code, Codex CLI, Antigravity (agy), Gemini CLI, Copilot, Continue, OpenCode",
               },
               {
                 key: "scanIdeClients" as const,
                 title: "IDE 与桌面聊天客户端",
-                desc: "Cursor, Windsurf, Cherry Studio, ChatBox",
+                desc: "Antigravity IDE, Cursor, Windsurf, Cherry Studio, ChatBox",
               },
               {
                 key: "scanLocalEngines" as const,

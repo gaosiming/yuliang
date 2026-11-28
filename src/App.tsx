@@ -544,8 +544,8 @@ export const App: React.FC = () => {
                     : "当前筛选条件下没有匹配的账号"}
                 </h3>
                 <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">
-                  一键扫描环境变量、Shell/PowerShell 配置、Claude Code / Codex / Gemini CLI /
-                  Cursor / Cherry Studio 等本机工具及多账号分身目录，或手动添加任意中转站与独立配置路径。
+                  一键扫描环境变量、Shell/PowerShell 配置、Claude Code / Codex / Antigravity (agy) /
+                  Gemini CLI / Cursor / Cherry Studio 等本机工具及多账号分身目录，或手动添加任意中转站与独立配置路径。
                 </p>
               </div>
               <div className="flex items-center justify-center gap-3">
@@ -644,6 +644,8 @@ export const App: React.FC = () => {
                                 总额:{" "}
                                 {acc.quotaMode === "currency"
                                   ? formatMoney(acc.total, acc.currency)
+                                  : acc.quotaMode === "percentage"
+                                  ? `${acc.total.toFixed(0)}%`
                                   : acc.total}
                               </div>
                             )}
@@ -652,6 +654,8 @@ export const App: React.FC = () => {
                                 已用:{" "}
                                 {acc.quotaMode === "currency"
                                   ? formatMoney(acc.used, acc.currency)
+                                  : acc.quotaMode === "percentage"
+                                  ? `${acc.used.toFixed(1)}%`
                                   : acc.used}
                               </div>
                             )}
@@ -670,6 +674,15 @@ export const App: React.FC = () => {
                               <span>剩余 {pct.toFixed(1)}%</span>
                               <span>预警线 {acc.warnThresholdPct}%</span>
                             </div>
+                          </div>
+                        )}
+
+                        {acc.notes && (
+                          <div
+                            className="text-[11px] text-slate-300/90 pt-1.5 border-t border-slate-800/70 leading-relaxed break-words"
+                            title={acc.notes}
+                          >
+                            {acc.notes}
                           </div>
                         )}
 

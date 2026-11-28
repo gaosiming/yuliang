@@ -6,6 +6,7 @@ use chrono::{DateTime, Duration, Utc};
 use regex::Regex;
 use walkdir::WalkDir;
 
+use crate::antigravity::{discover_local_endpoints, find_agy_binary, probe_antigravity_local};
 use crate::models::{
     DiscoveredAccount, LocalUsageSummary, ProviderCategory, ScanOptions, ScanReport,
 };
@@ -206,6 +207,7 @@ pub async fn run_os_scan(
     if options.scan_coding_tools {
         scan_claude_code(&mut scanned_locations, &mut by_fp);
         scan_codex_cli(&mut scanned_locations, &mut by_fp);
+        scan_antigravity(&mut scanned_locations, &mut by_fp).await;
         scan_gemini_cli(&mut scanned_locations, &mut by_fp);
         scan_github_copilot(&mut scanned_locations, &mut by_fp);
         scan_continue_and_aider(&mut scanned_locations, &mut by_fp);
@@ -571,6 +573,30 @@ fn scan_custom_profile_clone(
         return;
     }
 
+    // Antigravity (agy) clone folder
+    if lower.contains("antigravity")
+        || lower == "agy"
+        || lower.starts_with("agy-")
+        || lower.starts_with("agy_")
+        || lower.starts_with(".agy")
+        || path.join("antigravity-oauth-token").exists()
+        || path.join("installation_id").exists()
+    {
+        upsert_discovered_with_profile(
+            by_fp,
+            "antigravity",
+            "Antigravity (agy)",
+            ProviderCategory::CodingTool,
+            format!("Antigravity 分身 ({folder_name})"),
+            None,
+            None,
+            Some(loc.clone()),
+            format!("分身目录 {loc}"),
+            None,
+        );
+        return;
+    }
+
     // Gemini CLI clone folder
     if path.join("oauth_creds.json").exists() || lower.contains("gemini") {
         upsert_discovered_with_profile(
@@ -829,6 +855,211 @@ pub fn parse_codex_local_usage(codex_dir: &Path) -> Option<LocalUsageSummary> {
     })
 }
 
+fn canonical_antigravity_primary_profile_dir() -> Option<String> {
+    for env_key in ["ANTIGRAVITY_CLI_HOME", "AGY_HOME", "ANTIGRAVITY_HOME"] {
+        if let Ok(val) = std::env::var(env_key) {
+            let p = expand_tilde(&val);
+            if p.exists() && p.is_dir() {
+                return Some(p.to_string_lossy().to_string());
+            }
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        for rel in [
+            ".gemini/antigravity-cli",
+            ".gemini/antigravity",
+            ".gemini/antigravity-ide",
+            ".agy",
+        ] {
+            let p = home.join(rel);
+            if p.exists() && p.is_dir() {
+                return Some(p.to_string_lossy().to_string());
+            }
+        }
+    }
+    for root in os_app_config_roots() {
+        let p = root.join("Antigravity");
+        if p.exists() && p.is_dir() {
+            return Some(p.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+async fn scan_antigravity(
+    scanned_locations: &mut Vec<String>,
+    by_fp: &mut HashMap<String, DiscoveredAccount>,
+) {
+    let mut primary_sources: Vec<String> = Vec::new();
+    let mut clone_dirs: Vec<PathBuf> = Vec::new();
+
+    for env_key in ["ANTIGRAVITY_CLI_HOME", "AGY_HOME", "ANTIGRAVITY_HOME"] {
+        if let Ok(val) = std::env::var(env_key) {
+            let p = expand_tilde(&val);
+            if p.exists() && p.is_dir() {
+                let loc = p.to_string_lossy().to_string();
+                if !primary_sources.contains(&loc) {
+                    primary_sources.push(loc);
+                }
+            }
+        }
+    }
+
+    if let Some(home) = dirs::home_dir() {
+        for rel in [
+            ".gemini/antigravity-cli",
+            ".gemini/antigravity",
+            ".gemini/antigravity-ide",
+            ".agy",
+        ] {
+            let p = home.join(rel);
+            if p.exists() && p.is_dir() {
+                let loc = p.to_string_lossy().to_string();
+                if !primary_sources.contains(&loc) {
+                    primary_sources.push(loc);
+                }
+            }
+        }
+
+        // Discover sibling multi-account clone directories under ~/.gemini/
+        let gemini_root = home.join(".gemini");
+        if let Ok(entries) = fs::read_dir(&gemini_root) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_dir() {
+                    continue;
+                }
+                let fname = entry.file_name().to_string_lossy().to_string();
+                let is_primary = matches!(
+                    fname.as_str(),
+                    "antigravity" | "antigravity-cli" | "antigravity-ide"
+                );
+                if !is_primary
+                    && (fname.starts_with("antigravity-")
+                        || fname.starts_with("antigravity_")
+                        || fname.starts_with("agy-")
+                        || fname.starts_with("agy_"))
+                    && !clone_dirs.contains(&p)
+                {
+                    clone_dirs.push(p);
+                }
+            }
+        }
+
+        // Discover sibling ~/.agy-* / ~/.agy_* clone directories
+        for extra in discover_home_clone_dirs(".agy", None) {
+            let fname = extra
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("");
+            if fname != ".agy" && !clone_dirs.contains(&extra) {
+                clone_dirs.push(extra);
+            }
+        }
+    }
+
+    // Detect installed `agy` CLI binary (~/.local/bin/agy, Homebrew, Windows LocalAppData, PATH)
+    if let Some(bin) = find_agy_binary() {
+        let loc = format!("agy CLI ({})", bin.display());
+        if !primary_sources.contains(&loc) {
+            primary_sources.push(loc);
+        }
+    }
+
+    // Detect OS Antigravity IDE / Desktop app config dirs
+    for root in os_app_config_roots() {
+        let app_dir = root.join("Antigravity");
+        if app_dir.exists() {
+            let loc = app_dir.to_string_lossy().to_string();
+            if !primary_sources.contains(&loc) {
+                primary_sources.push(loc);
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    for app_bundle in [
+        "/Applications/Antigravity.app",
+        "/Applications/Antigravity IDE.app",
+    ] {
+        if Path::new(app_bundle).exists() {
+            let loc = app_bundle.to_string();
+            if !primary_sources.contains(&loc) {
+                primary_sources.push(loc);
+            }
+        }
+    }
+
+    // Detect running agy / Antigravity local RPC endpoints even on custom install paths
+    let canonical_profile = canonical_antigravity_primary_profile_dir();
+    let live_endpoints = discover_local_endpoints(
+        canonical_profile.as_deref().map(Path::new),
+    )
+    .await;
+    for ep in &live_endpoints {
+        let loc = format!("{} ({}:{})", ep.source_kind, ep.host, ep.port);
+        if !primary_sources.contains(&loc) {
+            primary_sources.push(loc);
+        }
+    }
+
+    if !primary_sources.is_empty() {
+        let live_snap = if !live_endpoints.is_empty() {
+            probe_antigravity_local(canonical_profile.as_deref().map(Path::new))
+                .await
+                .ok()
+        } else {
+            None
+        };
+
+        let label = match &live_snap {
+            Some(snap) => match &snap.email {
+                Some(em) => format!("Antigravity (agy · {em} · 剩余 {:.0}%)", snap.remaining_pct),
+                None => format!("Antigravity (agy 主配置 · 剩余 {:.0}%)", snap.remaining_pct),
+            },
+            None => "Antigravity (agy 主配置)".to_string(),
+        };
+
+        for src in primary_sources {
+            scanned_locations.push(src.clone());
+            upsert_discovered_with_profile(
+                by_fp,
+                "antigravity",
+                "Antigravity (agy)",
+                ProviderCategory::CodingTool,
+                label.clone(),
+                None,
+                None,
+                canonical_profile.clone(),
+                src,
+                None,
+            );
+        }
+    }
+
+    // Register any multi-account clone directories separately
+    for cdir in clone_dirs {
+        let loc = cdir.to_string_lossy().to_string();
+        scanned_locations.push(loc.clone());
+        let folder_name = cdir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("antigravity");
+        upsert_discovered_with_profile(
+            by_fp,
+            "antigravity",
+            "Antigravity (agy)",
+            ProviderCategory::CodingTool,
+            format!("Antigravity 分身 ({folder_name})"),
+            None,
+            None,
+            Some(loc.clone()),
+            loc,
+            None,
+        );
+    }
+}
+
 fn scan_gemini_cli(
     scanned_locations: &mut Vec<String>,
     by_fp: &mut HashMap<String, DiscoveredAccount>,
@@ -981,7 +1212,28 @@ fn scan_ide_and_chat_clients(
     scanned_locations: &mut Vec<String>,
     by_fp: &mut HashMap<String, DiscoveredAccount>,
 ) {
+    let canonical_agy_profile = canonical_antigravity_primary_profile_dir();
+
     for root in os_app_config_roots() {
+        // Antigravity IDE / Desktop App
+        let agy_dir = root.join("Antigravity");
+        if agy_dir.exists() {
+            let loc = agy_dir.to_string_lossy().to_string();
+            scanned_locations.push(loc.clone());
+            upsert_discovered_with_profile(
+                by_fp,
+                "antigravity",
+                "Antigravity (agy)",
+                ProviderCategory::CodingTool,
+                "Antigravity (agy 主配置)".to_string(),
+                None,
+                None,
+                canonical_agy_profile.clone(),
+                loc,
+                None,
+            );
+        }
+
         // Cursor
         let cursor_dir = root.join("Cursor");
         if cursor_dir.exists() {
@@ -1197,6 +1449,25 @@ mod tests {
         .unwrap();
         let (ctok, _) = extract_credentials_from_profile(&codex_dir, "codex_cli");
         assert_eq!(ctok.as_deref(), Some("sk-proj-codex-clone-8888"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn recognizes_antigravity_and_agy_clone_profiles() {
+        let tmp = std::env::temp_dir().join(format!("llm_dock_agy_test_{}", std::process::id()));
+        let agy_work = tmp.join("antigravity-cli-work");
+        let _ = fs::create_dir_all(&agy_work);
+        fs::write(agy_work.join("settings.json"), r#"{"authMethod":"consumer"}"#).unwrap();
+
+        let mut locs = Vec::new();
+        let mut by_fp = HashMap::new();
+        scan_custom_profile_clone(&agy_work, &mut locs, &mut by_fp);
+
+        assert_eq!(by_fp.len(), 1);
+        let acc = by_fp.values().next().unwrap();
+        assert_eq!(acc.provider_id, "antigravity");
+        assert!(acc.suggested_label.contains("Antigravity"));
 
         let _ = fs::remove_dir_all(&tmp);
     }
