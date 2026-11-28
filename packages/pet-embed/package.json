@@ -1,0 +1,37 @@
+{
+  "name": "@llm-dock/pet-embed",
+  "version": "0.1.0",
+  "description": "Framework-agnostic embeddable Live2D / mascot LLM quota desktop pet Web Component (<llm-dock-pet>) for Termexo (Angular), React, Vue, Svelte, Electron, and Tauri apps.",
+  "type": "module",
+  "main": "./dist/llm-dock-pet.umd.cjs",
+  "module": "./dist/llm-dock-pet.es.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/llm-dock-pet.es.js",
+      "require": "./dist/llm-dock-pet.umd.cjs"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc --emitDeclarationOnly && vite build",
+    "dev": "vite"
+  },
+  "keywords": [
+    "llm",
+    "quota",
+    "desktop-pet",
+    "live2d",
+    "web-component",
+    "termexo",
+    "tauri",
+    "angular",
+    "react",
+    "vue"
+  ],
+  "license": "MIT"
+}

@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>LLM Dock Pet Embed Demo (模拟宿主如 gemron/Termexo 嵌入)</title>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: #0b1120;
+      color: #e2e8f0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+      padding: 32px;
+    }
+    .card {
+      max-width: 680px;
+      background: #111827;
+      border: 1px solid #1f2937;
+      border-radius: 16px;
+      padding: 24px;
+    }
+    button {
+      background: #4f46e5;
+      color: #fff;
+      border: none;
+      border-radius: 10px;
+      padding: 8px 14px;
+      font-size: 13px;
+      cursor: pointer;
+      margin: 6px 6px 0 0;
+    }
+    button:hover { background: #6366f1; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>宿主应用模拟页（如 gemron/Termexo）</h2>
+    <p>右下角已通过 <code>&lt;llm-dock-pet&gt;</code> Web Component 嵌入桌宠，支持 Shadow DOM 样式隔离、拖拽移动、额度速览和重置提醒气泡。</p>
+    <div>
+      <button id="btnNormal">模拟健康状态</button>
+      <button id="btnLow">模拟 DeepSeek 余额预警</button>
+      <button id="btnReset">模拟 Claude Code 重置庆祝</button>
+    </div>
+  </div>
+
+  <llm-dock-pet id="pet" mode="manual" position="bottom-right"></llm-dock-pet>
+
+  <script type="module">
+    import "./dist/llm-dock-pet.es.js";
+    const pet = document.getElementById("pet");
+    pet.setAccounts([
+      { id: "1", label: "Claude Code (5h窗口)", providerName: "Claude Code", remaining: 14.2, total: 20, currency: "USD", remainingPct: 71, health: "healthy" },
+      { id: "2", label: "DeepSeek 主力号", providerName: "DeepSeek", remaining: 12.6, total: 50, currency: "CNY", remainingPct: 25, health: "healthy" },
+      { id: "3", label: "OpenRouter", providerName: "OpenRouter", remaining: 3.1, total: 25, currency: "USD", remainingPct: 12, health: "warning" }
+    ]);
+
+    document.getElementById("btnNormal").onclick = () => {
+      pet.setState({ mood: "happy", headline: "全部大模型额度充裕 ✨", subtext: "Claude Code 2小时后重置", lowestPct: 71 });
+    };
+    document.getElementById("btnLow").onclick = () => {
+      pet.pushAlert({ title: "🔋 DeepSeek 余额预警", message: "当前剩余 ¥1.80，建议切换至 OpenRouter 或等待充值", mood: "alert" });
+      pet.setState({ lowestPct: 6 });
+    };
+    document.getElementById("btnReset").onclick = () => {
+      pet.pushAlert({ title: "🎉 Claude Code 额度已重置", message: "新一轮 5 小时窗口已满血恢复！", mood: "celebrate" });
+      pet.setState({ lowestPct: 100 });
+    };
+  </script>
+</body>
+</html>
