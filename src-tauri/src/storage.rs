@@ -690,6 +690,7 @@ mod tests {
         }"#;
         let parsed: crate::models::AppSettings = serde_json::from_str(legacy_json).unwrap();
         assert!(parsed.pet_carousel_enabled);
+        assert!(parsed.tray_carousel_enabled);
         assert_eq!(parsed.pet_carousel_mode, "all");
         assert!(parsed.pet_carousel_account_ids.is_empty());
         assert_eq!(parsed.pet_carousel_interval_seconds, 4);

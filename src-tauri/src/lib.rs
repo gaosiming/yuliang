@@ -9,8 +9,9 @@ mod scheduler;
 mod storage;
 mod telemetry;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -19,6 +20,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_notification::NotificationExt;
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::bridge::{spawn_embed_bridge, EmbedBridgeHub};
@@ -40,6 +42,9 @@ use crate::storage::{make_fingerprint_with_profile, mask_secret, AppStorage};
 pub struct AppState {
     pub storage: Arc<AppStorage>,
     pub bridge_hub: EmbedBridgeHub,
+    pub tray_carousel_index: Arc<AtomicUsize>,
+    pub tray_carousel_paused: Arc<AtomicBool>,
+    pub tray_carousel_notify: Arc<Notify>,
 }
 
 // ================= Tauri IPC Commands =================
@@ -617,6 +622,153 @@ pub(crate) async fn refresh_all_internal(
     Ok(accounts)
 }
 
+fn select_carousel_accounts(
+    accounts: &[AccountRecord],
+    settings: &AppSettings,
+) -> Vec<AccountRecord> {
+    let enabled: Vec<AccountRecord> = accounts.iter().filter(|a| a.enabled).cloned().collect();
+    if settings.pet_carousel_mode == "custom" {
+        let by_id: HashMap<&str, &AccountRecord> =
+            enabled.iter().map(|a| (a.id.as_str(), a)).collect();
+        return settings
+            .pet_carousel_account_ids
+            .iter()
+            .filter_map(|id| by_id.get(id.as_str()).copied().cloned())
+            .collect();
+    }
+    enabled
+}
+
+fn truncate_display_chars(s: &str, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        return trimmed.to_string();
+    }
+    let keep = max_chars.saturating_sub(1);
+    let prefix: String = trimmed.chars().take(keep).collect();
+    format!("{prefix}…")
+}
+
+fn format_compact_number(val: f64) -> String {
+    let abs = val.abs();
+    if abs >= 1_000_000.0 {
+        format!("{:.1}M", val / 1_000_000.0)
+    } else if abs >= 1_000.0 {
+        format!("{:.1}K", val / 1_000.0)
+    } else if (val - val.round()).abs() < 0.05 {
+        format!("{:.0}", val.round())
+    } else {
+        format!("{:.1}", val)
+    }
+}
+
+fn format_compact_quota_value(acc: &AccountRecord) -> String {
+    match acc.quota_mode {
+        QuotaMode::UnlimitedLocal => {
+            format!("{}模型", acc.remaining.unwrap_or(0.0).round() as i64)
+        }
+        QuotaMode::Percentage => acc
+            .remaining
+            .map(|v| format!("{:.0}%", v))
+            .unwrap_or_else(|| "--".to_string()),
+        QuotaMode::Currency => match acc.remaining {
+            Some(v) => {
+                let sym = match acc.currency.as_str() {
+                    "CNY" => "¥",
+                    "USD" => "$",
+                    "EUR" => "€",
+                    other => other,
+                };
+                format!("{sym}{}", format_compact_number(v))
+            }
+            None => "--".to_string(),
+        },
+        QuotaMode::Tokens | QuotaMode::Requests => acc
+            .remaining
+            .map(format_compact_number)
+            .unwrap_or_else(|| "--".to_string()),
+    }
+}
+
+fn format_tray_account_title(acc: &AccountRecord, paused: bool) -> String {
+    let indicator = if paused {
+        "⏸"
+    } else {
+        match acc.health {
+            HealthStatus::Healthy => "🟢",
+            HealthStatus::Warning => "🟡",
+            HealthStatus::Critical | HealthStatus::AuthError => "🔴",
+            HealthStatus::OfflineCached | HealthStatus::Unknown => "⚪",
+        }
+    };
+    let short_label = truncate_display_chars(&acc.label, 12);
+    let val = format_compact_quota_value(acc);
+    format!("{indicator} {short_label} {val}")
+}
+
+fn format_tray_carousel_tooltip(
+    acc: &AccountRecord,
+    index: usize,
+    total: usize,
+    pet_state: &PetStatePayload,
+) -> String {
+    let val = format_compact_quota_value(acc);
+    format!(
+        "余粮 ({}/{}) · {} {} | {}",
+        index + 1,
+        total,
+        acc.label,
+        val,
+        pet_state.headline
+    )
+}
+
+fn render_tray_carousel_now(
+    app: &AppHandle,
+    storage: &Arc<AppStorage>,
+    index: usize,
+    paused: bool,
+) {
+    let Some(tray) = app.tray_by_id("main-tray") else {
+        return;
+    };
+    let Ok(accounts) = storage.list_accounts() else {
+        return;
+    };
+    let Ok(settings) = storage.get_settings() else {
+        return;
+    };
+    let pet_state = compute_pet_state(&accounts, &settings);
+
+    if !settings.tray_carousel_enabled {
+        let _ = tray.set_title(Some(""));
+        let tip = format!("余粮 — {} | {}", pet_state.headline, pet_state.subtext);
+        let _ = tray.set_tooltip(Some(tip));
+        return;
+    }
+
+    let list = select_carousel_accounts(&accounts, &settings);
+    if list.is_empty() {
+        let fallback_title = if settings.offline_mode {
+            "⚪ 余粮离线"
+        } else {
+            "余粮"
+        };
+        let _ = tray.set_title(Some(fallback_title));
+        let tip = format!("余粮 — {} | {}", pet_state.headline, pet_state.subtext);
+        let _ = tray.set_tooltip(Some(tip));
+        return;
+    }
+
+    let cur_idx = index % list.len();
+    let acc = &list[cur_idx];
+    let title = format_tray_account_title(acc, paused);
+    let tip = format_tray_carousel_tooltip(acc, cur_idx, list.len(), &pet_state);
+    let _ = tray.set_title(Some(title));
+    let _ = tray.set_tooltip(Some(tip));
+}
+
 fn broadcast_state_updates(app: &AppHandle, storage: &Arc<AppStorage>, reset_ids: &[String]) {
     let Ok(accounts) = storage.list_accounts() else { return };
     let Ok(settings) = storage.get_settings() else { return };
@@ -626,13 +778,18 @@ fn broadcast_state_updates(app: &AppHandle, storage: &Arc<AppStorage>, reset_ids
     let _ = app.emit("pet://mood-update", &pet_state);
 
     // Push real-time updates to external embedded pets (e.g. gemron/Termexo) over SSE
+    // and wake the top menu bar carousel so changes reflect immediately
     if let Some(state) = app.try_state::<AppState>() {
         state.bridge_hub.publish("accounts-updated", &accounts);
         state.bridge_hub.publish("mood-update", &pet_state);
-    }
-
-    // Update system tray tooltip with live quota summary
-    if let Some(tray) = app.tray_by_id("main-tray") {
+        render_tray_carousel_now(
+            app,
+            storage,
+            state.tray_carousel_index.load(Ordering::Relaxed),
+            state.tray_carousel_paused.load(Ordering::Relaxed),
+        );
+        state.tray_carousel_notify.notify_one();
+    } else if let Some(tray) = app.tray_by_id("main-tray") {
         let tip = format!("余粮 — {} | {}", pet_state.headline, pet_state.subtext);
         let _ = tray.set_tooltip(Some(tip));
     }
@@ -660,6 +817,19 @@ fn broadcast_state_updates(app: &AppHandle, storage: &Arc<AppStorage>, reset_ids
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let open_item = MenuItem::with_id(app, "open_dashboard", "打开账号总览面板", true, None::<&str>)?;
     let pet_item = MenuItem::with_id(app, "toggle_pet", "显示 / 隐藏 Live2D 桌宠", true, None::<&str>)?;
+    let sep_carousel = PredefinedMenuItem::separator(app)?;
+    let next_carousel_item =
+        MenuItem::with_id(app, "tray_next_carousel", "切换下一条顶部栏额度预览", true, None::<&str>)?;
+    let pause_carousel_item = MenuItem::with_id(
+        app,
+        "toggle_tray_carousel_pause",
+        "暂停 / 恢复顶部栏轮播",
+        true,
+        None::<&str>,
+    )?;
+    let config_carousel_item =
+        MenuItem::with_id(app, "open_carousel_settings", "配置轮播列表...", true, None::<&str>)?;
+    let sep_actions = PredefinedMenuItem::separator(app)?;
     let refresh_item = MenuItem::with_id(app, "refresh_now", "立即刷新所有额度", true, None::<&str>)?;
     let offline_item = MenuItem::with_id(app, "toggle_offline", "切换纯离线模式", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
@@ -667,7 +837,19 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
 
     let menu = Menu::with_items(
         app,
-        &[&open_item, &pet_item, &refresh_item, &offline_item, &sep, &quit_item],
+        &[
+            &open_item,
+            &pet_item,
+            &sep_carousel,
+            &next_carousel_item,
+            &pause_carousel_item,
+            &config_carousel_item,
+            &sep_actions,
+            &refresh_item,
+            &offline_item,
+            &sep,
+            &quit_item,
+        ],
     )?;
 
     let mut builder = TrayIconBuilder::with_id("main-tray")
@@ -681,6 +863,27 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                     let _ = toggle_pet_window(app.clone(), state);
                 }
             }
+            "tray_next_carousel" => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    let next = state
+                        .tray_carousel_index
+                        .fetch_add(1, Ordering::Relaxed)
+                        .wrapping_add(1);
+                    let paused = state.tray_carousel_paused.load(Ordering::Relaxed);
+                    render_tray_carousel_now(app, &state.storage, next, paused);
+                    state.tray_carousel_notify.notify_one();
+                }
+            }
+            "toggle_tray_carousel_pause" => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    let prev = state.tray_carousel_paused.fetch_xor(true, Ordering::Relaxed);
+                    let now_paused = !prev;
+                    let idx = state.tray_carousel_index.load(Ordering::Relaxed);
+                    render_tray_carousel_now(app, &state.storage, idx, now_paused);
+                    state.tray_carousel_notify.notify_one();
+                }
+            }
+            "open_carousel_settings" => open_pet_carousel_settings(app.clone()),
             "refresh_now" => {
                 let handle = app.clone();
                 if let Some(state) = app.try_state::<AppState>() {
@@ -799,9 +1002,47 @@ pub fn run() {
                 );
             }
 
+            let tray_carousel_index = Arc::new(AtomicUsize::new(0));
+            let tray_carousel_paused = Arc::new(AtomicBool::new(false));
+            let tray_carousel_notify = Arc::new(Notify::new());
+
             app.manage(AppState {
                 storage: storage.clone(),
                 bridge_hub,
+                tray_carousel_index: tray_carousel_index.clone(),
+                tray_carousel_paused: tray_carousel_paused.clone(),
+                tray_carousel_notify: tray_carousel_notify.clone(),
+            });
+
+            // Immediately render the first account preview on the top menu bar / system tray
+            render_tray_carousel_now(app.handle(), &storage, 0, false);
+
+            // Background top menu bar (macOS status bar / system tray) quota carousel loop
+            let tray_handle = app.handle().clone();
+            let tray_storage = storage.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    let cur_settings = tray_storage.get_settings().unwrap_or_default();
+                    let interval_secs = cur_settings.pet_carousel_interval_seconds.max(2) as u64;
+                    tokio::select! {
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(interval_secs)) => {
+                            let paused = tray_carousel_paused.load(Ordering::Relaxed);
+                            let idx = if !paused && cur_settings.tray_carousel_enabled {
+                                tray_carousel_index
+                                    .fetch_add(1, Ordering::Relaxed)
+                                    .wrapping_add(1)
+                            } else {
+                                tray_carousel_index.load(Ordering::Relaxed)
+                            };
+                            render_tray_carousel_now(&tray_handle, &tray_storage, idx, paused);
+                        }
+                        _ = tray_carousel_notify.notified() => {
+                            let paused = tray_carousel_paused.load(Ordering::Relaxed);
+                            let idx = tray_carousel_index.load(Ordering::Relaxed);
+                            render_tray_carousel_now(&tray_handle, &tray_storage, idx, paused);
+                        }
+                    }
+                }
             });
 
             // Background scheduler: checks reset countdowns every 60s and syncs quotas on interval
@@ -869,4 +1110,119 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running YuLiang");
+}
+
+#[cfg(test)]
+mod tray_carousel_tests {
+    use super::*;
+
+    fn sample_account(
+        id: &str,
+        label: &str,
+        mode: QuotaMode,
+        currency: &str,
+        remaining: Option<f64>,
+        health: HealthStatus,
+        enabled: bool,
+    ) -> AccountRecord {
+        AccountRecord {
+            id: id.to_string(),
+            fingerprint: format!("fp-{id}"),
+            provider_id: "test".to_string(),
+            provider_name: "Test".to_string(),
+            category: ProviderCategory::CodingTool,
+            label: label.to_string(),
+            account_group: None,
+            profile_dir: None,
+            tags: vec![],
+            masked_secret: None,
+            base_url: None,
+            sources: vec![],
+            quota_mode: mode,
+            currency: currency.to_string(),
+            remaining,
+            total: Some(100.0),
+            used: None,
+            remaining_pct: remaining,
+            reset_policy: ResetPolicy::None,
+            reset_interval_hours: None,
+            reset_day_of_month: None,
+            next_reset_at: None,
+            warn_threshold_pct: 20.0,
+            warn_threshold_amount: None,
+            remind_before_minutes: 15,
+            health,
+            sync_mode: SyncMode::LiveApi,
+            last_synced_at: None,
+            last_error: None,
+            rate_limit_remaining_req: None,
+            rate_limit_remaining_tok: None,
+            rate_limit_reset: None,
+            enabled,
+            custom_probe: None,
+            notes: None,
+        }
+    }
+
+    #[test]
+    fn tray_carousel_respects_all_and_custom_order() {
+        let accounts = vec![
+            sample_account("a", "Antigravity", QuotaMode::Percentage, "%", Some(85.0), HealthStatus::Healthy, true),
+            sample_account("b", "DeepSeek", QuotaMode::Currency, "CNY", Some(42.8), HealthStatus::Warning, true),
+            sample_account("c", "Disabled", QuotaMode::Percentage, "%", Some(10.0), HealthStatus::Critical, false),
+        ];
+
+        let mut settings = AppSettings::default();
+        let all_list = select_carousel_accounts(&accounts, &settings);
+        assert_eq!(all_list.len(), 2);
+        assert_eq!(all_list[0].id, "a");
+        assert_eq!(all_list[1].id, "b");
+
+        settings.pet_carousel_mode = "custom".to_string();
+        settings.pet_carousel_account_ids = vec!["b".to_string(), "c".to_string(), "a".to_string()];
+        let custom_list = select_carousel_accounts(&accounts, &settings);
+        assert_eq!(custom_list.len(), 2);
+        assert_eq!(custom_list[0].id, "b");
+        assert_eq!(custom_list[1].id, "a");
+    }
+
+    #[test]
+    fn tray_title_formats_compact_quota_and_truncates_cjk() {
+        let agy = sample_account(
+            "a",
+            "Antigravity",
+            QuotaMode::Percentage,
+            "%",
+            Some(85.4),
+            HealthStatus::Healthy,
+            true,
+        );
+        assert_eq!(format_tray_account_title(&agy, false), "🟢 Antigravity 85%");
+        assert_eq!(format_tray_account_title(&agy, true), "⏸ Antigravity 85%");
+
+        let ds = sample_account(
+            "b",
+            "深度求索主号测试超级长的名字",
+            QuotaMode::Currency,
+            "CNY",
+            Some(42.8),
+            HealthStatus::Warning,
+            true,
+        );
+        assert_eq!(
+            format_tray_account_title(&ds, false),
+            "🟡 深度求索主号测试超级长… ¥42.8"
+        );
+
+        let local = sample_account(
+            "c",
+            "Ollama",
+            QuotaMode::UnlimitedLocal,
+            "local",
+            Some(6.0),
+            HealthStatus::Healthy,
+            true,
+        );
+        assert_eq!(format_tray_account_title(&local, false), "🟢 Ollama 6模型");
+    }
 }

@@ -282,6 +282,7 @@ export interface AppSettings {
   anonymousInstallId: string | null;
   telemetryEndpoint: string | null;
   petCarouselEnabled: boolean;
+  trayCarouselEnabled: boolean;
   petCarouselMode: "all" | "custom";
   petCarouselAccountIds: string[];
   petCarouselIntervalSeconds: number;

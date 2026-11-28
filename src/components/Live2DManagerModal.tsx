@@ -703,9 +703,9 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
               </div>
             </>
           ) : activeTab === "carousel" ? (
-            /* Live2D Quota Carousel Config Tab */
+            /* Live2D & Top Menu Bar Quota Carousel Config Tab */
             <div className="space-y-4">
-              {/* Top Toggle + Interval */}
+              {/* Top Toggles: Live2D Pet + Top Menu Bar (macOS Status Bar / App Header) */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-800 bg-slate-950/70 cursor-pointer hover:border-slate-700 transition">
                   <input
@@ -721,7 +721,7 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
                   />
                   <div>
                     <div className="text-sm font-medium text-white">
-                      开启 Live2D 桌宠额度循环滚动
+                      开启 Live2D 桌宠额度轮播
                     </div>
                     <div className="text-xs text-slate-400 mt-0.5">
                       在桌宠下方循环轮播所选账号额度，支持鼠标滚轮切换、悬停暂停与箭头翻页
@@ -729,6 +729,31 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
                   </div>
                 </label>
 
+                <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-800 bg-slate-950/70 cursor-pointer hover:border-slate-700 transition">
+                  <input
+                    type="checkbox"
+                    checked={localSettings.trayCarouselEnabled}
+                    onChange={(e) =>
+                      setLocalSettings((s) => ({
+                        ...s,
+                        trayCarouselEnabled: e.target.checked,
+                      }))
+                    }
+                    className="mt-1 accent-cyan-500"
+                  />
+                  <div>
+                    <div className="text-sm font-medium text-white">
+                      开启顶部状态栏（Menu Bar）预览轮播
+                    </div>
+                    <div className="text-xs text-slate-400 mt-0.5">
+                      在 macOS 顶部状态栏图标旁 & 主界面顶部栏同步轮播余量，右键托盘可切下一条或暂停
+                    </div>
+                  </div>
+                </label>
+              </div>
+
+              {/* Interval + Live Top Bar Preview */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="p-3.5 rounded-xl border border-slate-800 bg-slate-950/70 space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-medium text-slate-200">轮播切换间隔</span>
@@ -770,6 +795,44 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
                     />
                     <span className="text-xs font-mono text-emerald-300 w-10 text-right">
                       {localSettings.petCarouselIntervalSeconds}s
+                    </span>
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-xl border border-slate-800 bg-slate-950/70 flex flex-col justify-between gap-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-300 font-medium">顶部状态栏实时预览</span>
+                    <span className="text-[10px] text-slate-500">
+                      {localSettings.trayCarouselEnabled ? "已同步开启" : "已关闭文字"}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700/80 text-xs font-mono text-slate-100">
+                    <span className="truncate">
+                      {!localSettings.trayCarouselEnabled
+                        ? "（仅显示托盘图标）"
+                        : (() => {
+                            const previewAcc = orderedCarouselViewAccounts.find((a) =>
+                              selectedIdSet.has(a.id)
+                            );
+                            if (!previewAcc) return "余粮 · 暂无轮播账号";
+                            const dot =
+                              previewAcc.health === "healthy"
+                                ? "🟢"
+                                : previewAcc.health === "warning"
+                                ? "🟡"
+                                : previewAcc.health === "critical" ||
+                                  previewAcc.health === "auth_error"
+                                ? "🔴"
+                                : "⚪";
+                            const name =
+                              previewAcc.label.length > 12
+                                ? `${previewAcc.label.slice(0, 11)}…`
+                                : previewAcc.label;
+                            return `${dot} ${name} ${formatAccountQuotaBadge(previewAcc)}`;
+                          })()}
+                    </span>
+                    <span className="text-[10px] text-cyan-400 shrink-0 ml-2">
+                      每 {localSettings.petCarouselIntervalSeconds}s 切换
                     </span>
                   </div>
                 </div>

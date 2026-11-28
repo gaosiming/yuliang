@@ -4,12 +4,17 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   CopyPlus,
   Edit3,
   FolderGit2,
   Globe,
   Layers,
+  ListFilter,
+  Pause,
+  Play,
   Plus,
   Radar,
   RefreshCw,
@@ -74,10 +79,24 @@ const DEFAULT_SETTINGS: AppSettings = {
   anonymousInstallId: null,
   telemetryEndpoint: null,
   petCarouselEnabled: true,
+  trayCarouselEnabled: true,
   petCarouselMode: "all",
   petCarouselAccountIds: [],
   petCarouselIntervalSeconds: 4,
 };
+
+function formatTopBarQuota(acc: AccountRecord): string {
+  if (acc.quotaMode === "unlimited_local") {
+    return `${acc.remaining ?? 0} 模型`;
+  }
+  if (acc.quotaMode === "percentage") {
+    return acc.remaining !== null ? `${acc.remaining.toFixed(0)}%` : "--";
+  }
+  if (acc.quotaMode === "currency") {
+    return formatMoney(acc.remaining, acc.currency);
+  }
+  return acc.remaining !== null ? acc.remaining.toLocaleString() : "--";
+}
 
 export const App: React.FC = () => {
   const [accounts, setAccounts] = useState<AccountRecord[]>([]);
@@ -96,6 +115,9 @@ export const App: React.FC = () => {
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [refreshingIds, setRefreshingIds] = useState<Record<string, boolean>>({});
   const [nowMs, setNowMs] = useState(Date.now());
+  const [topCarouselIndex, setTopCarouselIndex] = useState(0);
+  const [topCarouselPaused, setTopCarouselPaused] = useState(false);
+  const [topCarouselHovered, setTopCarouselHovered] = useState(false);
 
   const [showScanModal, setShowScanModal] = useState(false);
   const [showAccountModal, setShowAccountModal] = useState(false);
@@ -286,10 +308,62 @@ export const App: React.FC = () => {
     });
   }, [providers, categoryFilter, search]);
 
+  const topCarouselAccounts = useMemo(() => {
+    const enabled = accounts.filter((a) => a.enabled);
+    if (settings.petCarouselMode === "custom") {
+      const byId = new Map(enabled.map((a) => [a.id, a]));
+      return settings.petCarouselAccountIds
+        .map((id) => byId.get(id))
+        .filter((a): a is AccountRecord => Boolean(a));
+    }
+    return enabled;
+  }, [accounts, settings.petCarouselMode, settings.petCarouselAccountIds]);
+
+  const topCarouselIntervalMs = Math.max(2, settings.petCarouselIntervalSeconds || 4) * 1000;
+
+  useEffect(() => {
+    if (topCarouselAccounts.length === 0 || topCarouselIndex >= topCarouselAccounts.length) {
+      setTopCarouselIndex(0);
+    }
+  }, [topCarouselAccounts.length, topCarouselIndex]);
+
+  useEffect(() => {
+    if (
+      !settings.trayCarouselEnabled ||
+      topCarouselAccounts.length <= 1 ||
+      topCarouselPaused ||
+      topCarouselHovered
+    ) {
+      return;
+    }
+    const id = window.setInterval(() => {
+      setTopCarouselIndex((prev) => (prev + 1) % topCarouselAccounts.length);
+    }, topCarouselIntervalMs);
+    return () => window.clearInterval(id);
+  }, [
+    settings.trayCarouselEnabled,
+    topCarouselAccounts.length,
+    topCarouselPaused,
+    topCarouselHovered,
+    topCarouselIntervalMs,
+  ]);
+
+  const currentTopCarouselAccount =
+    topCarouselAccounts.length > 0
+      ? topCarouselAccounts[topCarouselIndex % topCarouselAccounts.length]
+      : null;
+
+  const stepTopCarousel = (delta: number) => {
+    if (topCarouselAccounts.length <= 1) return;
+    setTopCarouselIndex(
+      (prev) => (prev + delta + topCarouselAccounts.length) % topCarouselAccounts.length
+    );
+  };
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
       {/* Top Header */}
-      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md px-6 py-3.5">
+      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md px-6 py-3">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-500/20 via-slate-900 to-cyan-500/20 border border-amber-400/30 flex items-center justify-center shadow-lg shadow-amber-500/10 overflow-hidden">
@@ -383,6 +457,154 @@ export const App: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {/* Synchronized Top Bar Quota Preview Carousel (also mirrored to macOS top Menu Bar) */}
+        {settings.trayCarouselEnabled && accounts.length > 0 && (
+          <div
+            onMouseEnter={() => setTopCarouselHovered(true)}
+            onMouseLeave={() => setTopCarouselHovered(false)}
+            onWheel={(e) => {
+              if (topCarouselAccounts.length <= 1) return;
+              e.preventDefault();
+              stepTopCarousel(e.deltaY > 0 ? 1 : -1);
+            }}
+            className="max-w-7xl mx-auto mt-2.5 px-3 py-1.5 rounded-xl border border-slate-800/90 bg-slate-900/75 flex items-center justify-between gap-3 text-xs"
+            title="同步展示于 macOS 顶部状态栏（Menu Bar）· 悬停暂停 · 滚轮切换"
+          >
+            {currentTopCarouselAccount ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingAccount(currentTopCarouselAccount);
+                  setCloningAccount(null);
+                  setShowAccountModal(true);
+                }}
+                className="flex items-center gap-2.5 min-w-0 flex-1 text-left group"
+              >
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-cyan-500/10 border border-cyan-500/20 text-[10px] font-medium text-cyan-300 shrink-0">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      currentTopCarouselAccount.health === "critical" ||
+                      currentTopCarouselAccount.health === "auth_error"
+                        ? "bg-rose-500 animate-pulse"
+                        : currentTopCarouselAccount.health === "warning"
+                        ? "bg-amber-400"
+                        : currentTopCarouselAccount.health === "healthy"
+                        ? "bg-emerald-400"
+                        : "bg-slate-400"
+                    }`}
+                  />
+                  顶部轮播
+                </span>
+                <span className="font-medium text-slate-100 group-hover:text-cyan-200 truncate">
+                  {currentTopCarouselAccount.label}
+                </span>
+                {currentTopCarouselAccount.accountGroup && (
+                  <span className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-slate-800 text-[10px] text-slate-400 shrink-0">
+                    {currentTopCarouselAccount.accountGroup}
+                  </span>
+                )}
+                <span
+                  className={`font-mono font-semibold shrink-0 ${
+                    currentTopCarouselAccount.health === "critical" ||
+                    currentTopCarouselAccount.health === "auth_error"
+                      ? "text-rose-300"
+                      : currentTopCarouselAccount.health === "warning"
+                      ? "text-amber-300"
+                      : "text-emerald-300"
+                  }`}
+                >
+                  {formatTopBarQuota(currentTopCarouselAccount)}
+                </span>
+                {currentTopCarouselAccount.remainingPct !== null && (
+                  <div className="hidden md:flex items-center gap-1.5 w-24 shrink-0">
+                    <div className="flex-1 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-300 ${
+                          currentTopCarouselAccount.health === "critical" ||
+                          currentTopCarouselAccount.health === "auth_error"
+                            ? "bg-rose-500"
+                            : currentTopCarouselAccount.health === "warning"
+                            ? "bg-amber-400"
+                            : "bg-emerald-500"
+                        }`}
+                        style={{
+                          width: `${Math.max(
+                            4,
+                            Math.min(100, currentTopCarouselAccount.remainingPct)
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+                {currentTopCarouselAccount.nextResetAt && (
+                  <span className="hidden lg:inline-flex items-center gap-1 text-[11px] text-slate-400 font-mono shrink-0">
+                    <Clock className="w-3 h-3 text-amber-400/80" />
+                    {formatCountdown(currentTopCarouselAccount.nextResetAt, nowMs)}
+                  </span>
+                )}
+              </button>
+            ) : (
+              <span className="text-slate-400 truncate">
+                当前自定义轮播列表为空，点击右侧按钮勾选需要轮播的账号
+              </span>
+            )}
+
+            <div className="flex items-center gap-1 shrink-0">
+              {topCarouselAccounts.length > 0 && (
+                <span className="text-[10px] font-mono text-slate-400 px-1.5">
+                  {(topCarouselIndex % topCarouselAccounts.length) + 1}/
+                  {topCarouselAccounts.length}
+                </span>
+              )}
+              {topCarouselAccounts.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => stepTopCarousel(-1)}
+                    className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition"
+                    title="上一条"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTopCarouselPaused((p) => !p)}
+                    className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition"
+                    title={topCarouselPaused ? "恢复轮播" : "暂停轮播"}
+                  >
+                    {topCarouselPaused ? (
+                      <Play className="w-3 h-3" />
+                    ) : (
+                      <Pause className="w-3 h-3" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => stepTopCarousel(1)}
+                    className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition"
+                    title="下一条"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsInitialTab("carousel");
+                  setShowSettingsModal(true);
+                }}
+                className="inline-flex items-center gap-1 ml-1 px-2 py-0.5 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-[11px] text-slate-300 hover:text-white transition"
+                title="配置顶部状态栏与桌宠轮播列表"
+              >
+                <ListFilter className="w-3 h-3 text-emerald-400" />
+                轮播列表
+              </button>
+            </div>
+          </div>
+        )}
       </header>
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-5 space-y-5">

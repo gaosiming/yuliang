@@ -394,6 +394,8 @@ pub struct AppSettings {
     pub telemetry_endpoint: Option<String>,
     #[serde(default = "default_pet_carousel_enabled")]
     pub pet_carousel_enabled: bool,
+    #[serde(default = "default_tray_carousel_enabled")]
+    pub tray_carousel_enabled: bool,
     #[serde(default = "default_pet_carousel_mode")]
     pub pet_carousel_mode: String, // "all" | "custom"
     #[serde(default)]
@@ -411,6 +413,10 @@ fn default_bridge_port() -> u16 {
 }
 
 fn default_pet_carousel_enabled() -> bool {
+    true
+}
+
+fn default_tray_carousel_enabled() -> bool {
     true
 }
 
@@ -444,6 +450,7 @@ impl Default for AppSettings {
             anonymous_install_id: None,
             telemetry_endpoint: None,
             pet_carousel_enabled: true,
+            tray_carousel_enabled: true,
             pet_carousel_mode: "all".to_string(),
             pet_carousel_account_ids: Vec::new(),
             pet_carousel_interval_seconds: 4,
