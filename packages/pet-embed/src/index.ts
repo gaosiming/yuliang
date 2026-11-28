@@ -499,24 +499,54 @@ export class YuLiangPetElement extends HTMLElement {
 
         <div id="petWrap" class="pet-wrap" title="单击展开额度速览 · 拖拽移动 · 双击打开面板">
           <div id="live2dSlot" class="live2d-slot"></div>
-          <svg id="dockieSvg" width="112" height="112" viewBox="0 0 180 180">
+          <svg id="liangbaoSvg" width="120" height="120" viewBox="0 0 200 200">
             <defs>
-              <linearGradient id="dockGrad" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stop-color="#6366f1"/>
-                <stop offset="100%" stop-color="#06b6d4"/>
+              <linearGradient id="ylFur" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#FCD38D"/>
+                <stop offset="60%" stop-color="#F3AE5B"/>
+                <stop offset="100%" stop-color="#E18D3C"/>
+              </linearGradient>
+              <linearGradient id="ylCream" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#FFFBF0"/>
+                <stop offset="100%" stop-color="#FDECC8"/>
+              </linearGradient>
+              <linearGradient id="ylGold" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#FEF08A"/>
+                <stop offset="100%" stop-color="#F59E0B"/>
+              </linearGradient>
+              <linearGradient id="ylLens" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#67E8F9"/>
+                <stop offset="100%" stop-color="#6366F1"/>
               </linearGradient>
             </defs>
-            <path d="M44 58 L34 22 L70 42 Z" fill="url(#dockGrad)"/>
-            <path d="M136 58 L146 22 L110 42 Z" fill="url(#dockGrad)"/>
-            <rect x="26" y="42" width="128" height="106" rx="44" fill="url(#dockGrad)"/>
-            <rect x="40" y="58" width="100" height="70" rx="26" fill="#0f172a" stroke="#38bdf8" stroke-opacity="0.5" stroke-width="2"/>
-            <circle id="eyeL" cx="70" cy="88" r="8" fill="#38bdf8"/>
-            <circle id="eyeR" cx="110" cy="88" r="8" fill="#38bdf8"/>
-            <circle cx="73" cy="85" r="2.5" fill="#ffffff"/>
-            <circle cx="113" cy="85" r="2.5" fill="#ffffff"/>
-            <path id="mouth" d="M80 105 Q90 114 100 105" fill="none" stroke="#67e8f9" stroke-width="3.2" stroke-linecap="round"/>
-            <ellipse cx="55" cy="102" rx="6" ry="3.5" fill="#f472b6" opacity="0.45"/>
-            <ellipse cx="125" cy="102" rx="6" ry="3.5" fill="#f472b6" opacity="0.45"/>
+            <path d="M100 44 Q98 28 107 20" fill="none" stroke="#6B3F22" stroke-width="3.2" stroke-linecap="round"/>
+            <ellipse cx="97" cy="31" rx="5.5" ry="2.6" transform="rotate(-32 97 31)" fill="url(#ylGold)" stroke="#6B3F22" stroke-width="1.8"/>
+            <ellipse cx="106" cy="30" rx="5.5" ry="2.6" transform="rotate(28 106 30)" fill="url(#ylGold)" stroke="#6B3F22" stroke-width="1.8"/>
+            <path id="spark" d="M108 9 L110.8 15.2 L117 18 L110.8 20.8 L108 27 L105.2 20.8 L99 18 L105.2 15.2 Z" fill="#FDE047" stroke="#6B3F22" stroke-width="1.8"/>
+            <circle cx="56" cy="58" r="17" fill="url(#ylFur)" stroke="#6B3F22" stroke-width="3.2"/>
+            <circle cx="57" cy="59" r="9.5" fill="#FDA4AF"/>
+            <circle cx="144" cy="58" r="17" fill="url(#ylFur)" stroke="#6B3F22" stroke-width="3.2"/>
+            <circle cx="143" cy="59" r="9.5" fill="#FDA4AF"/>
+            <path d="M44 114 C40 76,62 44,100 44 C138 44,160 76,156 114 C161 142,146 172,100 172 C54 172,39 142,44 114 Z" fill="url(#ylFur)" stroke="#6B3F22" stroke-width="3.4"/>
+            <path d="M54 112 C54 90,74 82,100 82 C126 82,146 90,146 112 C152 135,138 166,100 166 C62 166,48 135,54 112 Z" fill="url(#ylCream)"/>
+            <path d="M57 64 Q100 53 143 64" fill="none" stroke="#4338CA" stroke-width="5" stroke-linecap="round"/>
+            <ellipse cx="81" cy="61" rx="14" ry="10" fill="url(#ylLens)" stroke="#4338CA" stroke-width="3"/>
+            <ellipse cx="119" cy="61" rx="14" ry="10" fill="url(#ylLens)" stroke="#4338CA" stroke-width="3"/>
+            <ellipse cx="62" cy="112" rx="9" ry="5.5" fill="#FDA4AF" opacity="0.72"/>
+            <ellipse cx="138" cy="112" rx="9" ry="5.5" fill="#FDA4AF" opacity="0.72"/>
+            <circle id="eyeL" cx="78" cy="96" r="8" fill="#3B2314"/>
+            <circle id="eyeR" cx="122" cy="96" r="8" fill="#3B2314"/>
+            <circle cx="80.5" cy="93.2" r="2.8" fill="#ffffff"/>
+            <circle cx="124.5" cy="93.2" r="2.8" fill="#ffffff"/>
+            <ellipse cx="100" cy="103" rx="3.4" ry="2.4" fill="#FB7185"/>
+            <path id="mouth" d="M91 108 Q95.5 113 100 108 Q104.5 113 109 108" fill="none" stroke="#6B3F22" stroke-width="2.6" stroke-linecap="round"/>
+            <path id="grain" d="M70 138 Q84 120 100 122 Q116 120 130 138 Z" fill="url(#ylGold)" stroke="#6B3F22" stroke-width="2.4"/>
+            <path d="M66 138 C68 166,132 166,134 138 Z" fill="#F8FAFC" stroke="#6B3F22" stroke-width="3"/>
+            <path d="M66 138 Q100 144 134 138" fill="none" stroke="#F59E0B" stroke-width="3.5" stroke-linecap="round"/>
+            <circle cx="100" cy="151" r="8.5" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1.5"/>
+            <text x="100" y="155" text-anchor="middle" fill="#B45309" font-size="10.5" font-weight="800">粮</text>
+            <ellipse cx="65" cy="144" rx="11" ry="8.5" transform="rotate(18 65 144)" fill="url(#ylFur)" stroke="#6B3F22" stroke-width="2.8"/>
+            <ellipse cx="135" cy="144" rx="11" ry="8.5" transform="rotate(-18 135 144)" fill="url(#ylFur)" stroke="#6B3F22" stroke-width="2.8"/>
           </svg>
           <div class="pill">
             <span id="dot" class="dot"></span>
@@ -606,8 +636,8 @@ export class YuLiangPetElement extends HTMLElement {
     const pSub = this.shadow.getElementById("pSub");
     const pillText = this.shadow.getElementById("pillText");
     const dot = this.shadow.getElementById("dot");
-    const eyeL = this.shadow.getElementById("eyeL");
-    const eyeR = this.shadow.getElementById("eyeR");
+    const spark = this.shadow.getElementById("spark");
+    const grain = this.shadow.getElementById("grain");
     const mouth = this.shadow.getElementById("mouth");
     const petWrap = this.shadow.getElementById("petWrap");
 
@@ -633,20 +663,27 @@ export class YuLiangPetElement extends HTMLElement {
       petWrap.classList.toggle("celebrate", this.state.mood === "celebrate");
     }
 
-    const eyeColor =
+    const sparkColor =
       this.state.mood === "alert"
         ? "#fb7185"
-        : this.state.mood === "sleepy"
-        ? "#fbbf24"
+        : this.state.mood === "offline"
+        ? "#94a3b8"
         : this.state.mood === "celebrate"
         ? "#34d399"
-        : "#38bdf8";
-    eyeL?.setAttribute("fill", eyeColor);
-    eyeR?.setAttribute("fill", eyeColor);
+        : "#FDE047";
+    spark?.setAttribute("fill", sparkColor);
+    grain?.setAttribute(
+      "opacity",
+      this.state.mood === "alert" ? "0.15" : this.state.mood === "sleepy" ? "0.55" : "1"
+    );
     if (mouth) {
       mouth.setAttribute(
         "d",
-        this.state.mood === "alert" ? "M80 110 Q90 100 100 110" : "M80 105 Q90 114 100 105"
+        this.state.mood === "alert"
+          ? "M91 112 Q100 105 109 112"
+          : this.state.mood === "sleepy" || this.state.mood === "offline"
+          ? "M95 110 Q100 112 105 110"
+          : "M91 108 Q95.5 113 100 108 Q104.5 113 109 108"
       );
     }
   }

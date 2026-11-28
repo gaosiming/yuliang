@@ -19,12 +19,14 @@ import {
   X,
 } from "lucide-react";
 import { api, formatMoney, isTauriRuntime } from "../api";
+import { YuLiangMascot } from "./YuLiangMascot";
 import type {
   AccountRecord,
   AppSettings,
   CustomPetLines,
   GeneratePetPackInput,
   Live2DModelInfo,
+  PetMood,
 } from "../types";
 
 interface Live2DManagerModalProps {
@@ -79,6 +81,7 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
   const [models, setModels] = useState<Live2DModelInfo[]>([]);
   const [localSettings, setLocalSettings] = useState<AppSettings>(settings);
   const [carouselSearch, setCarouselSearch] = useState("");
+  const [previewMood, setPreviewMood] = useState<PetMood>("happy");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -467,22 +470,58 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
                 <div className="space-y-2">
                   <div
                     onClick={() => handleSelectModel(null)}
-                    className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer transition ${
+                    className={`flex items-center justify-between gap-4 p-3.5 rounded-xl border cursor-pointer transition ${
                       localSettings.activeLive2dModelId === null
-                        ? "border-cyan-500/70 bg-cyan-500/10"
+                        ? "border-amber-400/70 bg-amber-500/10"
                         : "border-slate-800 bg-slate-950/60 hover:border-slate-700"
                     }`}
                   >
-                    <div>
-                      <div className="font-medium text-slate-100">
-                        内置默认形象 — Dockie (零依赖开箱即用)
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-16 h-16 rounded-xl bg-slate-900/90 border border-slate-800 flex items-center justify-center shrink-0 overflow-hidden">
+                        <YuLiangMascot
+                          mood={previewMood}
+                          sizeClass="w-14 h-14"
+                          showAura={false}
+                        />
                       </div>
-                      <div className="text-xs text-slate-400">
-                        支持余额健康度 6 种情绪表情联动、悬停摘要与重置庆祝动画
+                      <div className="min-w-0 space-y-1.5">
+                        <div className="font-medium text-slate-100 flex items-center gap-2 flex-wrap">
+                          <span>内置默认 2D 形象 — 粮宝 (LiangBao · 囤 Token 小仓鼠)</span>
+                        </div>
+                        <div className="text-xs text-slate-400">
+                          头顶发光 AI 稻穗 + 怀抱「粮」字小饭碗：余粮充裕满碗金光，余额偏低剩半碗，断粮倒扣空碗！
+                        </div>
+                        <div
+                          className="flex items-center gap-1 flex-wrap pt-0.5"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {(
+                            [
+                              ["happy", "充裕满碗"],
+                              ["sleepy", "偏低半碗"],
+                              ["alert", "断粮翻碗"],
+                              ["celebrate", "重置撒花"],
+                              ["offline", "离线打盹"],
+                            ] as const
+                          ).map(([m, label]) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => setPreviewMood(m)}
+                              className={`px-2 py-0.5 rounded-md text-[10px] transition ${
+                                previewMood === m
+                                  ? "bg-amber-500/25 text-amber-200 border border-amber-400/50"
+                                  : "bg-slate-800/80 text-slate-400 hover:text-slate-200"
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
                       </div>
                     </div>
                     {localSettings.activeLive2dModelId === null && (
-                      <span className="px-2 py-0.5 rounded-full text-[11px] bg-cyan-500/20 text-cyan-300">
+                      <span className="px-2 py-0.5 rounded-full text-[11px] bg-amber-500/20 text-amber-300 shrink-0">
                         使用中
                       </span>
                     )}

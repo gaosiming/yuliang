@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Clock,
   CopyPlus,
-  Cpu,
   Edit3,
   FolderGit2,
   Globe,
@@ -27,6 +26,7 @@ import { AccountModal } from "./components/AccountModal";
 import { ConsentModal } from "./components/ConsentModal";
 import { Live2DManagerModal } from "./components/Live2DManagerModal";
 import { ScanModal } from "./components/ScanModal";
+import { YuLiangMascot } from "./components/YuLiangMascot";
 import type {
   AccountRecord,
   AppSettings,
@@ -292,8 +292,8 @@ export const App: React.FC = () => {
       <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md px-6 py-3.5">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 via-violet-500 to-cyan-500 flex items-center justify-center shadow-lg shadow-indigo-500/20">
-              <Cpu className="w-5 h-5 text-white" />
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-500/20 via-slate-900 to-cyan-500/20 border border-amber-400/30 flex items-center justify-center shadow-lg shadow-amber-500/10 overflow-hidden">
+              <YuLiangMascot mood="happy" sizeClass="w-10 h-10" showAura={false} animated={false} />
             </div>
             <div>
               <div className="flex items-center gap-2">

@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import * as PIXI from "pixi.js";
 import { api, formatCountdown, formatMoney, isTauriRuntime } from "../api";
+import { YuLiangMascot } from "../components/YuLiangMascot";
 import type {
   AccountRecord,
   AppSettings,
@@ -423,8 +424,10 @@ export const PetApp: React.FC = () => {
           <CustomPackRenderer pack={activePack} mood={effectiveMood} />
         )}
 
-        {/* Built-in Interactive Mascot Dockie (always ready out of the box) */}
-        {!live2dLoaded && !activePack && <BuiltinDockieMascot mood={effectiveMood} />}
+        {/* Built-in Interactive Mascot LiangBao (粮宝 · 囤 Token 小仓鼠) */}
+        {!live2dLoaded && !activePack && (
+          <YuLiangMascot mood={effectiveMood} sizeClass="w-36 h-36" />
+        )}
       </div>
 
       {/* Live2D Quota Carousel Ticker (or compact fallback pill) */}
@@ -684,150 +687,6 @@ const MoodDot: React.FC<{ mood: PetMood }> = ({ mood }) => {
       ? "bg-slate-400"
       : "bg-emerald-400";
   return <span className={`w-2 h-2 rounded-full ${color}`} />;
-};
-
-const BuiltinDockieMascot: React.FC<{ mood: PetMood }> = ({ mood }) => {
-  const auraColor =
-    mood === "alert"
-      ? "from-rose-500/35 to-orange-500/20"
-      : mood === "sleepy"
-      ? "from-amber-400/30 to-indigo-500/20"
-      : mood === "celebrate"
-      ? "from-cyan-400/40 to-emerald-400/25"
-      : mood === "offline"
-      ? "from-slate-400/25 to-slate-600/20"
-      : "from-indigo-500/35 to-cyan-400/25";
-
-  const animClass = mood === "celebrate" ? "animate-pet-bounce" : "animate-pet-float";
-
-  return (
-    <div className={`relative w-40 h-40 flex items-center justify-center ${animClass}`}>
-      {/* Ambient Aura */}
-      <div
-        className={`absolute inset-4 rounded-full bg-gradient-to-tr ${auraColor} blur-xl`}
-      />
-      <svg
-        viewBox="0 0 180 180"
-        className="w-36 h-36 drop-shadow-[0_10px_22px_rgba(15,23,42,0.55)]"
-      >
-        <defs>
-          <linearGradient id="bodyGrad" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor="#6366f1" />
-            <stop offset="100%" stopColor="#06b6d4" />
-          </linearGradient>
-          <linearGradient id="faceGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#0f172a" />
-            <stop offset="100%" stopColor="#1e293b" />
-          </linearGradient>
-        </defs>
-
-        {/* Cat-bot Ears */}
-        <path d="M44 58 L34 22 L70 42 Z" fill="url(#bodyGrad)" />
-        <path d="M136 58 L146 22 L110 42 Z" fill="url(#bodyGrad)" />
-        <path d="M46 52 L41 31 L63 43 Z" fill="#a5f3fc" opacity="0.6" />
-        <path d="M134 52 L139 31 L117 43 Z" fill="#a5f3fc" opacity="0.6" />
-
-        {/* Main Rounded Head/Body */}
-        <rect x="26" y="42" width="128" height="106" rx="44" fill="url(#bodyGrad)" />
-        {/* Screen Faceplate */}
-        <rect
-          x="40"
-          y="58"
-          width="100"
-          height="70"
-          rx="26"
-          fill="url(#faceGrad)"
-          stroke="#38bdf8"
-          strokeOpacity="0.45"
-          strokeWidth="2"
-        />
-
-        {/* Eyes & Mouth by Mood */}
-        {mood === "happy" || mood === "normal" ? (
-          <>
-            <circle cx="70" cy="88" r="8" fill="#38bdf8" />
-            <circle cx="110" cy="88" r="8" fill="#38bdf8" />
-            <circle cx="73" cy="85" r="2.6" fill="#ffffff" />
-            <circle cx="113" cy="85" r="2.6" fill="#ffffff" />
-            <path
-              d="M80 105 Q90 114 100 105"
-              fill="none"
-              stroke="#67e8f9"
-              strokeWidth="3.2"
-              strokeLinecap="round"
-            />
-          </>
-        ) : mood === "celebrate" ? (
-          <>
-            <path
-              d="M62 90 Q70 78 78 90"
-              fill="none"
-              stroke="#34d399"
-              strokeWidth="4"
-              strokeLinecap="round"
-            />
-            <path
-              d="M102 90 Q110 78 118 90"
-              fill="none"
-              stroke="#34d399"
-              strokeWidth="4"
-              strokeLinecap="round"
-            />
-            <path
-              d="M78 103 Q90 118 102 103"
-              fill="none"
-              stroke="#fde047"
-              strokeWidth="3.5"
-              strokeLinecap="round"
-            />
-          </>
-        ) : mood === "sleepy" || mood === "offline" ? (
-          <>
-            <line
-              x1="62"
-              y1="90"
-              x2="78"
-              y2="90"
-              stroke="#fbbf24"
-              strokeWidth="3.5"
-              strokeLinecap="round"
-            />
-            <line
-              x1="102"
-              y1="90"
-              x2="118"
-              y2="90"
-              stroke="#fbbf24"
-              strokeWidth="3.5"
-              strokeLinecap="round"
-            />
-            <circle cx="90" cy="107" r="4" fill="#94a3b8" />
-          </>
-        ) : (
-          /* alert */
-          <>
-            <circle cx="70" cy="88" r="9" fill="#fb7185" />
-            <circle cx="110" cy="88" r="9" fill="#fb7185" />
-            <path
-              d="M80 110 Q90 100 100 110"
-              fill="none"
-              stroke="#fda4af"
-              strokeWidth="3.2"
-              strokeLinecap="round"
-            />
-          </>
-        )}
-
-        {/* Blush Cheeks */}
-        <ellipse cx="55" cy="102" rx="6" ry="3.5" fill="#f472b6" opacity="0.45" />
-        <ellipse cx="125" cy="102" rx="6" ry="3.5" fill="#f472b6" opacity="0.45" />
-
-        {/* Little Paws */}
-        <ellipse cx="64" cy="148" rx="14" ry="8" fill="#4f46e5" />
-        <ellipse cx="116" cy="148" rx="14" ry="8" fill="#0891b2" />
-      </svg>
-    </div>
-  );
 };
 
 export default PetApp;
