@@ -1,19 +1,26 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
+  ArrowDown,
+  ArrowUp,
   BellRing,
+  CheckSquare,
   FolderUp,
   ImagePlus,
+  ListFilter,
   Loader2,
+  Search,
   Sparkles,
+  Square,
   Trash2,
   Upload,
   Wand2,
   X,
 } from "lucide-react";
-import { api, isTauriRuntime } from "../api";
+import { api, formatMoney, isTauriRuntime } from "../api";
 import type {
+  AccountRecord,
   AppSettings,
   CustomPetLines,
   GeneratePetPackInput,
@@ -22,6 +29,8 @@ import type {
 
 interface Live2DManagerModalProps {
   settings: AppSettings;
+  accounts: AccountRecord[];
+  initialTab?: "library" | "carousel" | "generator";
   onSettingsChange: (next: AppSettings) => Promise<void>;
   onClose: () => void;
 }
@@ -61,12 +70,15 @@ const PERSONALITY_PRESETS: Record<string, { label: string; lines: CustomPetLines
 
 export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
   settings,
+  accounts,
+  initialTab = "library",
   onSettingsChange,
   onClose,
 }) => {
-  const [activeTab, setActiveTab] = useState<"library" | "generator">("library");
+  const [activeTab, setActiveTab] = useState<"library" | "carousel" | "generator">(initialTab);
   const [models, setModels] = useState<Live2DModelInfo[]>([]);
   const [localSettings, setLocalSettings] = useState<AppSettings>(settings);
+  const [carouselSearch, setCarouselSearch] = useState("");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -99,6 +111,10 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
   useEffect(() => {
     loadModels();
   }, []);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
 
   const handleImportZip = async () => {
     if (!isTauriRuntime()) return;
@@ -213,6 +229,102 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
     }
   };
 
+  // Carousel account list helpers
+  const enabledAccounts = useMemo(() => accounts.filter((a) => a.enabled), [accounts]);
+  const allEnabledIds = useMemo(() => enabledAccounts.map((a) => a.id), [enabledAccounts]);
+  const selectedIdSet = useMemo(() => {
+    if (localSettings.petCarouselMode === "all") {
+      return new Set(allEnabledIds);
+    }
+    return new Set(localSettings.petCarouselAccountIds);
+  }, [localSettings.petCarouselMode, localSettings.petCarouselAccountIds, allEnabledIds]);
+
+  const orderedCarouselViewAccounts = useMemo(() => {
+    const q = carouselSearch.trim().toLowerCase();
+    const matchesSearch = (a: AccountRecord) => {
+      if (!q) return true;
+      return `${a.label} ${a.providerName} ${a.providerId} ${a.accountGroup || ""}`
+        .toLowerCase()
+        .includes(q);
+    };
+
+    if (localSettings.petCarouselMode === "all") {
+      return enabledAccounts.filter(matchesSearch);
+    }
+
+    const byId = new Map(enabledAccounts.map((a) => [a.id, a]));
+    const chosen: AccountRecord[] = [];
+    const chosenSet = new Set<string>();
+    for (const id of localSettings.petCarouselAccountIds) {
+      const acc = byId.get(id);
+      if (acc) {
+        chosen.push(acc);
+        chosenSet.add(id);
+      }
+    }
+    const rest = enabledAccounts.filter((a) => !chosenSet.has(a.id));
+    return [...chosen, ...rest].filter(matchesSearch);
+  }, [
+    enabledAccounts,
+    localSettings.petCarouselMode,
+    localSettings.petCarouselAccountIds,
+    carouselSearch,
+  ]);
+
+  const toggleCarouselAccount = (id: string) => {
+    setLocalSettings((prev) => {
+      // If currently in "all" mode, seamlessly switch to "custom" excluding the clicked account
+      if (prev.petCarouselMode === "all") {
+        const nextIds = allEnabledIds.filter((x) => x !== id);
+        return {
+          ...prev,
+          petCarouselMode: "custom",
+          petCarouselAccountIds: nextIds,
+        };
+      }
+      const exists = prev.petCarouselAccountIds.includes(id);
+      const nextIds = exists
+        ? prev.petCarouselAccountIds.filter((x) => x !== id)
+        : [...prev.petCarouselAccountIds, id];
+      return {
+        ...prev,
+        petCarouselAccountIds: nextIds,
+      };
+    });
+  };
+
+  const moveCarouselAccount = (id: string, delta: -1 | 1) => {
+    setLocalSettings((prev) => {
+      const baseIds =
+        prev.petCarouselMode === "all"
+          ? [...allEnabledIds]
+          : prev.petCarouselAccountIds.filter((x) => allEnabledIds.includes(x));
+      const idx = baseIds.indexOf(id);
+      if (idx < 0) return prev;
+      const target = idx + delta;
+      if (target < 0 || target >= baseIds.length) return prev;
+      const next = [...baseIds];
+      const [item] = next.splice(idx, 1);
+      next.splice(target, 0, item);
+      return {
+        ...prev,
+        petCarouselMode: "custom",
+        petCarouselAccountIds: next,
+      };
+    });
+  };
+
+  const formatAccountQuotaBadge = (acc: AccountRecord) => {
+    if (acc.quotaMode === "unlimited_local") return `${acc.remaining ?? 0} 个模型`;
+    if (acc.quotaMode === "percentage") {
+      return acc.remaining !== null ? `${acc.remaining.toFixed(1)}%` : "待同步";
+    }
+    if (acc.quotaMode === "currency") {
+      return acc.remaining !== null ? formatMoney(acc.remaining, acc.currency) : "待同步";
+    }
+    return acc.remaining !== null ? `${acc.remaining.toLocaleString()} ${acc.currency}` : "待同步";
+  };
+
   const assetSlots: Array<{
     key: string;
     label: string;
@@ -269,8 +381,8 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
       <div className="w-full max-w-3xl rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800">
-          <div className="flex items-center gap-4">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800 gap-2">
+          <div className="flex items-center gap-3 flex-wrap">
             <div className="flex items-center gap-2">
               <Sparkles className="w-5 h-5 text-cyan-400" />
               <h2 className="text-base font-semibold text-white">桌宠工坊与系统常驻设置</h2>
@@ -289,6 +401,22 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => setActiveTab("carousel")}
+                className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg font-medium transition ${
+                  activeTab === "carousel"
+                    ? "bg-emerald-600 text-white"
+                    : "text-emerald-300/85 hover:text-white"
+                }`}
+              >
+                <ListFilter className="w-3.5 h-3.5" /> 额度轮播列表
+                <span className="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] bg-black/25">
+                  {localSettings.petCarouselMode === "all"
+                    ? `全选 ${enabledAccounts.length}`
+                    : `${selectedIdSet.size}/${enabledAccounts.length}`}
+                </span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setActiveTab("generator")}
                 className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg font-medium transition ${
                   activeTab === "generator"
@@ -296,13 +424,13 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
                     : "text-cyan-300/80 hover:text-white"
                 }`}
               >
-                <Wand2 className="w-3.5 h-3.5" /> 按素材生成自定义桌宠
+                <Wand2 className="w-3.5 h-3.5" /> 自定义桌宠
               </button>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white"
+            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -535,6 +663,314 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
                 </div>
               </div>
             </>
+          ) : activeTab === "carousel" ? (
+            /* Live2D Quota Carousel Config Tab */
+            <div className="space-y-4">
+              {/* Top Toggle + Interval */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-800 bg-slate-950/70 cursor-pointer hover:border-slate-700 transition">
+                  <input
+                    type="checkbox"
+                    checked={localSettings.petCarouselEnabled}
+                    onChange={(e) =>
+                      setLocalSettings((s) => ({
+                        ...s,
+                        petCarouselEnabled: e.target.checked,
+                      }))
+                    }
+                    className="mt-1 accent-emerald-500"
+                  />
+                  <div>
+                    <div className="text-sm font-medium text-white">
+                      开启 Live2D 桌宠额度循环滚动
+                    </div>
+                    <div className="text-xs text-slate-400 mt-0.5">
+                      在桌宠下方循环轮播所选账号额度，支持鼠标滚轮切换、悬停暂停与箭头翻页
+                    </div>
+                  </div>
+                </label>
+
+                <div className="p-3.5 rounded-xl border border-slate-800 bg-slate-950/70 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-slate-200">轮播切换间隔</span>
+                    <div className="flex items-center gap-1">
+                      {[3, 5, 8, 15].map((sec) => (
+                        <button
+                          key={sec}
+                          type="button"
+                          onClick={() =>
+                            setLocalSettings((s) => ({
+                              ...s,
+                              petCarouselIntervalSeconds: sec,
+                            }))
+                          }
+                          className={`px-2 py-0.5 rounded-md text-[11px] transition ${
+                            localSettings.petCarouselIntervalSeconds === sec
+                              ? "bg-emerald-600 text-white"
+                              : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                          }`}
+                        >
+                          {sec}秒
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="range"
+                      min={2}
+                      max={30}
+                      value={Math.min(30, Math.max(2, localSettings.petCarouselIntervalSeconds))}
+                      onChange={(e) =>
+                        setLocalSettings((s) => ({
+                          ...s,
+                          petCarouselIntervalSeconds: Math.max(2, Number(e.target.value) || 4),
+                        }))
+                      }
+                      className="flex-1 accent-emerald-500"
+                    />
+                    <span className="text-xs font-mono text-emerald-300 w-10 text-right">
+                      {localSettings.petCarouselIntervalSeconds}s
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Mode Selector: All vs Custom */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setLocalSettings((s) => ({ ...s, petCarouselMode: "all" }))
+                  }
+                  className={`text-left p-3.5 rounded-xl border transition ${
+                    localSettings.petCarouselMode === "all"
+                      ? "border-emerald-500/70 bg-emerald-500/10"
+                      : "border-slate-800 bg-slate-950/50 hover:border-slate-700"
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-semibold text-white">全选全滚动</span>
+                    {localSettings.petCarouselMode === "all" && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] bg-emerald-500/20 text-emerald-300">
+                        当前模式
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-400 mt-1">
+                    自动循环滚动所有已启用账号（后续新扫描导入的账号也会自动加入滚动）
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setLocalSettings((s) => ({
+                      ...s,
+                      petCarouselMode: "custom",
+                      petCarouselAccountIds:
+                        s.petCarouselAccountIds.length > 0
+                          ? s.petCarouselAccountIds
+                          : allEnabledIds,
+                    }))
+                  }
+                  className={`text-left p-3.5 rounded-xl border transition ${
+                    localSettings.petCarouselMode === "custom"
+                      ? "border-cyan-500/70 bg-cyan-500/10"
+                      : "border-slate-800 bg-slate-950/50 hover:border-slate-700"
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-semibold text-white">自定义滚动列表</span>
+                    {localSettings.petCarouselMode === "custom" && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] bg-cyan-500/20 text-cyan-300">
+                        当前模式
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-400 mt-1">
+                    仅循环滚动下方勾选的账号，支持自由筛选与调整展示顺序
+                  </p>
+                </button>
+              </div>
+
+              {/* Account Picker Toolbar */}
+              <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+                <div className="text-xs text-slate-300">
+                  已选{" "}
+                  <strong className="text-emerald-300">
+                    {localSettings.petCarouselMode === "all"
+                      ? enabledAccounts.length
+                      : selectedIdSet.size}
+                  </strong>{" "}
+                  / {enabledAccounts.length} 个账号参与轮播
+                  {localSettings.petCarouselMode === "all" && (
+                    <span className="text-slate-500 ml-1.5">
+                      （点击任意账号取消勾选将自动切换为自定义列表）
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLocalSettings((s) => ({
+                        ...s,
+                        petCarouselMode: "all",
+                        petCarouselAccountIds: allEnabledIds,
+                      }))
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-emerald-600/80 text-[11px] text-slate-200 hover:text-white transition"
+                  >
+                    全选全滚动
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const activeIds = enabledAccounts
+                        .filter(
+                          (a) =>
+                            a.remaining !== null ||
+                            a.health === "warning" ||
+                            a.health === "critical" ||
+                            a.health === "auth_error"
+                        )
+                        .map((a) => a.id);
+                      setLocalSettings((s) => ({
+                        ...s,
+                        petCarouselMode: "custom",
+                        petCarouselAccountIds: activeIds,
+                      }));
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-indigo-600/80 text-[11px] text-slate-200 hover:text-white transition"
+                  >
+                    仅选有余量/预警
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLocalSettings((s) => ({
+                        ...s,
+                        petCarouselMode: "custom",
+                        petCarouselAccountIds: [],
+                      }))
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-600/80 text-[11px] text-slate-300 hover:text-white transition"
+                  >
+                    清空
+                  </button>
+                </div>
+              </div>
+
+              {enabledAccounts.length > 4 && (
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={carouselSearch}
+                    onChange={(e) => setCarouselSearch(e.target.value)}
+                    placeholder="搜索账号名称、服务商或分组..."
+                    className="w-full rounded-xl bg-slate-950 border border-slate-800 pl-8 pr-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500"
+                  />
+                </div>
+              )}
+
+              {/* Account Checklist & Reorder */}
+              {enabledAccounts.length === 0 ? (
+                <div className="p-6 text-center rounded-xl border border-dashed border-slate-800 bg-slate-950/40 text-xs text-slate-400">
+                  暂无已纳管的账号，请先在主面板扫描或手动添加账号后再配置滚动列表。
+                </div>
+              ) : (
+                <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                  {orderedCarouselViewAccounts.map((acc) => {
+                    const checked = selectedIdSet.has(acc.id);
+                    const customOrderIdx =
+                      localSettings.petCarouselMode === "custom"
+                        ? localSettings.petCarouselAccountIds.indexOf(acc.id)
+                        : enabledAccounts.findIndex((a) => a.id === acc.id);
+
+                    return (
+                      <div
+                        key={acc.id}
+                        onClick={() => toggleCarouselAccount(acc.id)}
+                        className={`flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl border cursor-pointer transition ${
+                          checked
+                            ? "border-emerald-500/40 bg-emerald-500/10"
+                            : "border-slate-800 bg-slate-950/50 hover:border-slate-700 opacity-75"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="text-emerald-400 shrink-0">
+                            {checked ? (
+                              <CheckSquare className="w-4 h-4" />
+                            ) : (
+                              <Square className="w-4 h-4 text-slate-600" />
+                            )}
+                          </div>
+                          {checked && customOrderIdx >= 0 && (
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900/90 text-cyan-300 border border-slate-800 shrink-0">
+                              #{customOrderIdx + 1}
+                            </span>
+                          )}
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-white truncate flex items-center gap-1.5">
+                              <span className="truncate">{acc.label}</span>
+                              {acc.accountGroup && (
+                                <span className="px-1.5 py-0.2 rounded text-[10px] bg-slate-800 text-cyan-300 shrink-0">
+                                  {acc.accountGroup}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-400 truncate">
+                              {acc.providerName}
+                              {acc.notes ? ` · ${acc.notes}` : ""}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-xs font-semibold tabular-nums text-slate-200">
+                            {formatAccountQuotaBadge(acc)}
+                          </span>
+                          {checked && (
+                            <div
+                              className="flex items-center gap-0.5"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => moveCarouselAccount(acc.id, -1)}
+                                disabled={customOrderIdx <= 0}
+                                className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white disabled:opacity-30"
+                                title="上移播放顺序"
+                              >
+                                <ArrowUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => moveCarouselAccount(acc.id, 1)}
+                                disabled={
+                                  customOrderIdx < 0 ||
+                                  customOrderIdx >=
+                                    (localSettings.petCarouselMode === "all"
+                                      ? enabledAccounts.length
+                                      : localSettings.petCarouselAccountIds.length) -
+                                      1
+                                }
+                                className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white disabled:opacity-30"
+                                title="下移播放顺序"
+                              >
+                                <ArrowDown className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           ) : (
             /* Custom Asset Pet Generator Tab */
             <div className="space-y-5">

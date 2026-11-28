@@ -44,6 +44,7 @@ export const api = {
   declineConsentAndExit: () => invoke<void>("decline_consent_and_exit"),
   togglePetWindow: () => invoke<boolean>("toggle_pet_window"),
   showMainWindow: () => invoke<void>("show_main_window"),
+  openPetCarouselSettings: () => invoke<void>("open_pet_carousel_settings"),
   setPetIgnoreCursor: (ignore: boolean) =>
     invoke<void>("set_pet_ignore_cursor", { ignore }),
   listLive2dModels: () => invoke<Live2DModelInfo[]>("list_live2d_models"),

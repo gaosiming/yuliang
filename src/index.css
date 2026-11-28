@@ -83,3 +83,18 @@ body {
 .animate-bubble-in {
   animation: bubbleIn 0.25s ease-out forwards;
 }
+
+@keyframes tickerSlideIn {
+  0% {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0px);
+  }
+}
+
+.animate-ticker-in {
+  animation: tickerSlideIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}

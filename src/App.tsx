@@ -73,6 +73,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   consentAcceptedAt: null,
   anonymousInstallId: null,
   telemetryEndpoint: null,
+  petCarouselEnabled: true,
+  petCarouselMode: "all",
+  petCarouselAccountIds: [],
+  petCarouselIntervalSeconds: 4,
 };
 
 export const App: React.FC = () => {
@@ -99,6 +103,9 @@ export const App: React.FC = () => {
   const [cloningAccount, setCloningAccount] = useState<AccountRecord | null>(null);
   const [quickProviderId, setQuickProviderId] = useState<string | undefined>(undefined);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<
+    "library" | "carousel" | "generator"
+  >("library");
 
   const loadAll = async () => {
     if (!isTauriRuntime()) return;
@@ -133,18 +140,25 @@ export const App: React.FC = () => {
   useEffect(() => {
     loadAll();
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
-    let unlisten: (() => void) | undefined;
+    const unsubs: Array<Promise<() => void>> = [];
     if (isTauriRuntime()) {
-      listen<AccountRecord[]>("accounts://updated", (event) => {
-        setAccounts(event.payload);
-        api.getDashboardSummary().then(setSummary).catch(() => {});
-      }).then((fn) => {
-        unlisten = fn;
-      });
+      unsubs.push(
+        listen<AccountRecord[]>("accounts://updated", (event) => {
+          setAccounts(event.payload);
+          api.getDashboardSummary().then(setSummary).catch(() => {});
+        }),
+        listen<AppSettings>("settings://updated", (event) => {
+          setSettings(event.payload);
+        }),
+        listen("ui://open-pet-carousel", () => {
+          setSettingsInitialTab("carousel");
+          setShowSettingsModal(true);
+        })
+      );
     }
     return () => {
       window.clearInterval(timer);
-      if (unlisten) unlisten();
+      unsubs.forEach((p) => p.then((fn) => fn()));
     };
   }, []);
 
@@ -355,9 +369,12 @@ export const App: React.FC = () => {
             </button>
 
             <button
-              onClick={() => setShowSettingsModal(true)}
+              onClick={() => {
+                setSettingsInitialTab("library");
+                setShowSettingsModal(true);
+              }}
               className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300"
-              title="Live2D 模型与系统设置"
+              title="Live2D 模型、额度轮播与系统设置"
             >
               <Settings className="w-4 h-4" />
             </button>
@@ -866,6 +883,8 @@ export const App: React.FC = () => {
       {showSettingsModal && (
         <Live2DManagerModal
           settings={settings}
+          accounts={accounts}
+          initialTab={settingsInitialTab}
           onSettingsChange={handleUpdateSettings}
           onClose={() => setShowSettingsModal(false)}
         />

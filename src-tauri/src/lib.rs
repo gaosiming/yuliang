@@ -321,6 +321,14 @@ fn delete_account(
     id: String,
 ) -> Result<(), String> {
     state.storage.delete_account(&id)?;
+    if let Ok(mut settings) = state.storage.get_settings() {
+        let before = settings.pet_carousel_account_ids.len();
+        settings.pet_carousel_account_ids.retain(|x| x != &id);
+        if settings.pet_carousel_account_ids.len() != before {
+            let _ = state.storage.save_settings(&settings);
+            let _ = app.emit("settings://updated", &settings);
+        }
+    }
     broadcast_state_updates(&app, &state.storage, &[]);
     Ok(())
 }
@@ -394,6 +402,7 @@ fn update_settings(
         let _ = autostart.disable();
     }
 
+    let _ = app.emit("settings://updated", &settings);
     broadcast_state_updates(&app, &state.storage, &[]);
     Ok(settings)
 }
@@ -451,6 +460,16 @@ fn show_main_window(app: AppHandle) {
         let _ = win.unminimize();
         let _ = win.set_focus();
     }
+}
+
+#[tauri::command]
+fn open_pet_carousel_settings(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+    let _ = app.emit("ui://open-pet-carousel", ());
 }
 
 #[tauri::command]
@@ -826,6 +845,7 @@ pub fn run() {
             decline_consent_and_exit,
             toggle_pet_window,
             show_main_window,
+            open_pet_carousel_settings,
             set_pet_ignore_cursor,
             list_live2d_models,
             import_live2d_model_cmd,

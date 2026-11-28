@@ -672,4 +672,26 @@ mod tests {
         let clone = make_fingerprint_with_profile("claude_code", None, None, Some("~/.claude-work"));
         assert_ne!(primary, clone);
     }
+
+    #[test]
+    fn app_settings_defaults_pet_carousel_fields_on_legacy_json() {
+        let legacy_json = r#"{
+            "offlineMode": false,
+            "refreshIntervalMinutes": 15,
+            "enableOsNotifications": true,
+            "enablePetBubbles": true,
+            "petVisible": true,
+            "petAlwaysOnTop": true,
+            "activeLive2dModelId": null,
+            "usdToCnyRate": 7.25,
+            "quietHoursStart": null,
+            "quietHoursEnd": null,
+            "launchAtLogin": false
+        }"#;
+        let parsed: crate::models::AppSettings = serde_json::from_str(legacy_json).unwrap();
+        assert!(parsed.pet_carousel_enabled);
+        assert_eq!(parsed.pet_carousel_mode, "all");
+        assert!(parsed.pet_carousel_account_ids.is_empty());
+        assert_eq!(parsed.pet_carousel_interval_seconds, 4);
+    }
 }

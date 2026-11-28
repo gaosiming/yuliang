@@ -281,6 +281,10 @@ export interface AppSettings {
   consentAcceptedAt: string | null;
   anonymousInstallId: string | null;
   telemetryEndpoint: string | null;
+  petCarouselEnabled: boolean;
+  petCarouselMode: "all" | "custom";
+  petCarouselAccountIds: string[];
+  petCarouselIntervalSeconds: number;
 }
 
 export interface DashboardSummary {
