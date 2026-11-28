@@ -633,7 +633,7 @@ fn broadcast_state_updates(app: &AppHandle, storage: &Arc<AppStorage>, reset_ids
 
     // Update system tray tooltip with live quota summary
     if let Some(tray) = app.tray_by_id("main-tray") {
-        let tip = format!("LLM Dock — {} | {}", pet_state.headline, pet_state.subtext);
+        let tip = format!("余粮 — {} | {}", pet_state.headline, pet_state.subtext);
         let _ = tray.set_tooltip(Some(tip));
     }
 
@@ -663,7 +663,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let refresh_item = MenuItem::with_id(app, "refresh_now", "立即刷新所有额度", true, None::<&str>)?;
     let offline_item = MenuItem::with_id(app, "toggle_offline", "切换纯离线模式", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "quit_app", "退出 LLM Dock", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit_app", "退出余粮", true, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
@@ -672,7 +672,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
 
     let mut builder = TrayIconBuilder::with_id("main-tray")
         .menu(&menu)
-        .tooltip("LLM Dock — 全平台大模型账号与额度管家")
+        .tooltip("余粮 (YuLiang) — 全平台大模型账号与额度管家")
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open_dashboard" => show_main_window(app.clone()),
@@ -745,10 +745,22 @@ pub fn run() {
             let data_dir = app
                 .path()
                 .app_data_dir()
-                .unwrap_or_else(|_| dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")).join("llm-dock"));
+                .unwrap_or_else(|_| dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")).join("yuliang"));
+
+            // Seamless one-time migration if user previously ran under the legacy app identifier
+            let target_db = data_dir.join("yuliang.db");
+            if !target_db.exists() {
+                if let Some(parent) = data_dir.parent() {
+                    let legacy_db = parent.join("com.llmdock.app").join("llm_dock.db");
+                    if legacy_db.exists() {
+                        let _ = std::fs::create_dir_all(&data_dir);
+                        let _ = std::fs::copy(&legacy_db, &target_db);
+                    }
+                }
+            }
 
             let storage = Arc::new(
-                AppStorage::open(data_dir).expect("failed to initialize LLM Dock local SQLite"),
+                AppStorage::open(data_dir).expect("failed to initialize YuLiang local SQLite"),
             );
             let settings = storage.get_settings().unwrap_or_default();
 
@@ -856,5 +868,5 @@ pub fn run() {
             test_pet_alert,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running LLM Dock");
+        .expect("error while running YuLiang");
 }

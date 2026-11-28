@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <title>LLM Dock Pet Embed Demo (模拟宿主如 gemron/Termexo 嵌入)</title>
+  <title>余粮桌宠 (YuLiang Pet) 嵌入示例 (模拟宿主如 gemron/Termexo 嵌入)</title>
   <style>
     body {
       margin: 0;
@@ -35,7 +35,7 @@
 <body>
   <div class="card">
     <h2>宿主应用模拟页（如 gemron/Termexo）</h2>
-    <p>右下角已通过 <code>&lt;llm-dock-pet&gt;</code> Web Component 嵌入桌宠，支持 Shadow DOM 样式隔离、拖拽移动、额度速览和重置提醒气泡。</p>
+    <p>右下角已通过 <code>&lt;yuliang-pet&gt;</code> Web Component 嵌入余粮桌宠，支持 Shadow DOM 样式隔离、拖拽移动、额度速览和重置提醒气泡。</p>
     <div>
       <button id="btnNormal">模拟健康状态</button>
       <button id="btnLow">模拟 DeepSeek 余额预警</button>
@@ -43,10 +43,10 @@
     </div>
   </div>
 
-  <llm-dock-pet id="pet" mode="manual" position="bottom-right"></llm-dock-pet>
+  <yuliang-pet id="pet" mode="manual" position="bottom-right"></yuliang-pet>
 
   <script type="module">
-    import "./dist/llm-dock-pet.es.js";
+    import "./dist/yuliang-pet.es.js";
     const pet = document.getElementById("pet");
     pet.setAccounts([
       { id: "1", label: "Claude Code (5h窗口)", providerName: "Claude Code", remaining: 14.2, total: 20, currency: "USD", remainingPct: 71, health: "healthy" },

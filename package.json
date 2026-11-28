@@ -1,8 +1,8 @@
 {
-  "name": "llm-dock",
+  "name": "yuliang",
   "private": true,
   "version": "0.1.0",
-  "description": "Cross-platform local-first LLM account manager, universal quota scanner, reset reminder, system tray & Live2D desktop pet",
+  "description": "余粮 (YuLiang) — Cross-platform local-first LLM account manager, universal quota scanner, reset reminder, system tray & Live2D desktop pet",
   "type": "module",
   "scripts": {
     "dev": "vite",

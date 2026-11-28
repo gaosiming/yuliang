@@ -1,12 +1,12 @@
 [package]
-name = "llm-dock"
+name = "yuliang"
 version = "0.1.0"
-description = "Cross-platform local-first LLM account manager, universal quota scanner, reset reminder, system tray & Live2D desktop pet"
-authors = ["LLM Dock Contributors"]
+description = "余粮 (YuLiang) — Cross-platform local-first LLM account manager, universal quota scanner, reset reminder, system tray & Live2D desktop pet"
+authors = ["YuLiang Contributors"]
 edition = "2021"
 
 [lib]
-name = "llm_dock_lib"
+name = "yuliang_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

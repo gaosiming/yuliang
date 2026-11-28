@@ -31,7 +31,7 @@ export const ConsentModal: React.FC<ConsentModalProps> = ({ onAccept, onDecline 
             <div>
               <h2 className="text-lg font-bold text-white">首次使用须知与隐私数据声明</h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                LLM Dock 遵循本地优先与最小化匿名统计原则，请阅读并确认后开始使用
+                余粮 (YuLiang) 遵循本地优先与最小化匿名统计原则，请阅读并确认后开始使用
               </p>
             </div>
           </div>

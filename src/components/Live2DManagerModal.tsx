@@ -659,7 +659,7 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
                   />
                 </label>
                 <div className="text-[11px] font-mono bg-slate-950/90 border border-slate-800 rounded-lg px-3 py-2 text-cyan-300 overflow-x-auto">
-                  {`<llm-dock-pet bridge-url="http://127.0.0.1:${localSettings.embedBridgePort}" position="bottom-right"></llm-dock-pet>`}
+                  {`<yuliang-pet bridge-url="http://127.0.0.1:${localSettings.embedBridgePort}" position="bottom-right"></yuliang-pet>`}
                 </div>
               </div>
             </>

@@ -13,7 +13,7 @@ use crate::models::{
     QuotaMode, ResetPolicy, SnapshotHistoryPoint, SyncMode,
 };
 
-const KEYRING_SERVICE: &str = "com.llmdock.app";
+const KEYRING_SERVICE: &str = "com.yuliang.app";
 
 pub struct AppStorage {
     conn: Mutex<Connection>,
@@ -23,7 +23,7 @@ pub struct AppStorage {
 impl AppStorage {
     pub fn open(data_dir: PathBuf) -> Result<Self, String> {
         fs::create_dir_all(&data_dir).map_err(|e| format!("create data dir failed: {e}"))?;
-        let db_path = data_dir.join("llm_dock.db");
+        let db_path = data_dir.join("yuliang.db");
         let conn = Connection::open(&db_path).map_err(|e| format!("open sqlite failed: {e}"))?;
         let storage = Self {
             conn: Mutex::new(conn),
@@ -494,7 +494,7 @@ impl AppStorage {
 
     fn machine_key(&self) -> [u8; 32] {
         let mut hasher = Sha256::new();
-        hasher.update(b"llm-dock-local-vault-v1:");
+        hasher.update(b"yuliang-local-vault-v1:");
         hasher.update(self.data_dir.to_string_lossy().as_bytes());
         if let Ok(user) = std::env::var("USER").or_else(|_| std::env::var("USERNAME")) {
             hasher.update(user.as_bytes());

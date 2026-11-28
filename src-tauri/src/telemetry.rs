@@ -11,7 +11,7 @@ pub const CURRENT_CONSENT_VERSION: &str = "1.0";
 /// Policy guarantees:
 /// - Never includes API keys, tokens, account labels, balance amounts, file paths, or PII.
 /// - Only dispatched when `consent_accepted == true`, `offline_mode == false`, and a concrete
-///   endpoint URL is configured (compile-time `LLM_DOCK_TELEMETRY_URL` or settings override).
+///   endpoint URL is configured (compile-time `YULIANG_TELEMETRY_URL` or settings override).
 /// - Defaults to No-Op when no reporting service/endpoint is configured.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,7 +66,7 @@ pub fn resolve_endpoint(settings: &AppSettings) -> Option<String> {
     {
         return Some(ep.to_string());
     }
-    option_env!("LLM_DOCK_TELEMETRY_URL")
+    option_env!("YULIANG_TELEMETRY_URL")
         .map(str::trim)
         .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
         .map(|s| s.to_string())
@@ -97,7 +97,7 @@ pub fn track_operational_event(
     tauri::async_runtime::spawn(async move {
         let Ok(client) = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(3))
-            .user_agent(format!("LLM-Dock/{}", env!("CARGO_PKG_VERSION")))
+            .user_agent(format!("YuLiang/{}", env!("CARGO_PKG_VERSION")))
             .build()
         else {
             return;

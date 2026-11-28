@@ -68,7 +68,7 @@ jobs:
       - name: Upload bundle artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: llm-dock-${{ matrix.platform }}-${{ matrix.args || 'default' }}
+          name: yuliang-${{ matrix.platform }}-${{ matrix.args || 'default' }}
           path: |
             src-tauri/target/**/release/bundle/dmg/*.dmg
             src-tauri/target/**/release/bundle/msi/*.msi

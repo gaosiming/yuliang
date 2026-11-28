@@ -108,7 +108,7 @@ pub async fn refresh_account_quota(
 
     let Ok(client) = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
-        .user_agent("LLM-Dock/0.1")
+        .user_agent("YuLiang/0.1")
         .build()
     else {
         return;

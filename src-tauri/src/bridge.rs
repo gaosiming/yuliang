@@ -43,7 +43,7 @@ impl EmbedBridgeHub {
 
 /// Spawns a strictly loopback-only (`127.0.0.1`) HTTP + SSE Embed Bridge so external
 /// open-source desktop/web apps (e.g. gemron/Termexo, Electron, Tauri, Angular, React, Vue)
-/// can embed LLM Dock's desktop pet and receive live masked quota & reset reminders.
+/// can embed YuLiang's desktop pet and receive live masked quota & reset reminders.
 pub fn spawn_embed_bridge(
     app: AppHandle,
     storage: Arc<AppStorage>,
@@ -113,7 +113,7 @@ async fn handle_connection(
     match (method, path) {
         ("GET", "/api/v1/health") => {
             let body = serde_json::json!({
-                "service": "llm-dock-embed-bridge",
+                "service": "yuliang-embed-bridge",
                 "version": env!("CARGO_PKG_VERSION"),
                 "loopbackOnly": true
             })
@@ -245,14 +245,14 @@ async fn write_json(
     stream.write_all(resp.as_bytes()).await
 }
 
-/// Self-contained transparent iframe widget served directly by LLM Dock's local bridge
+/// Self-contained transparent iframe widget served directly by YuLiang's local bridge
 /// at `http://127.0.0.1:47821/embed/pet`, enabling 1-line iframe embedding in any desktop/web app.
 const EMBED_PET_IFRAME_HTML: &str = r##"<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>LLM Dock Embedded Pet</title>
+<title>余粮桌宠 (YuLiang Embedded Pet)</title>
 <style>
   html,body{margin:0;padding:0;background:transparent;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;user-select:none}
   .wrap{width:100vw;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;padding:6px;box-sizing:border-box}
@@ -268,7 +268,7 @@ const EMBED_PET_IFRAME_HTML: &str = r##"<!doctype html>
 <body>
 <div class="wrap">
   <div id="bubble" class="bubble"><div id="bTitle" class="title"></div><div id="bMsg"></div></div>
-  <div id="pet" class="pet" title="点击通知宿主 / 双击打开 LLM Dock">
+  <div id="pet" class="pet" title="点击通知宿主 / 双击打开余粮">
     <svg width="118" height="118" viewBox="0 0 180 180">
       <defs>
         <linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#6366f1"/><stop offset="100%" stop-color="#06b6d4"/></linearGradient>
@@ -281,7 +281,7 @@ const EMBED_PET_IFRAME_HTML: &str = r##"<!doctype html>
       <circle id="eyeR" cx="110" cy="88" r="8" fill="#38bdf8"/>
       <path id="mouth" d="M80 105 Q90 114 100 105" fill="none" stroke="#67e8f9" stroke-width="3.2" stroke-linecap="round"/>
     </svg>
-    <div class="pill"><span id="dot" class="dot"></span><span id="label">LLM Dock</span></div>
+    <div class="pill"><span id="dot" class="dot"></span><span id="label">余粮</span></div>
   </div>
 </div>
 <script>
@@ -294,13 +294,13 @@ const EMBED_PET_IFRAME_HTML: &str = r##"<!doctype html>
   const eyeR = document.getElementById('eyeR');
 
   function applyState(s) {
-    label.textContent = s.lowestPct != null ? ('最低 ' + Math.round(s.lowestPct) + '%') : (s.headline || 'LLM Dock');
+    label.textContent = s.lowestPct != null ? ('最低 ' + Math.round(s.lowestPct) + '%') : (s.headline || '余粮');
     const c = s.mood === 'alert' ? '#fb7185' : s.mood === 'sleepy' ? '#fbbf24' : s.mood === 'offline' ? '#94a3b8' : '#34d399';
     dot.style.background = c;
     eyeL.setAttribute('fill', s.mood === 'alert' ? '#fb7185' : '#38bdf8');
     eyeR.setAttribute('fill', s.mood === 'alert' ? '#fb7185' : '#38bdf8');
     if (window.parent && window.parent !== window) {
-      window.parent.postMessage({ type: 'llmdock:state-change', payload: s }, '*');
+      window.parent.postMessage({ type: 'yuliang:state-change', payload: s }, '*');
     }
   }
 
@@ -317,14 +317,14 @@ const EMBED_PET_IFRAME_HTML: &str = r##"<!doctype html>
     const a = JSON.parse(e.data);
     showBubble(a.title, a.message, 8000);
     if (window.parent && window.parent !== window) {
-      window.parent.postMessage({ type: 'llmdock:alert', payload: a }, '*');
+      window.parent.postMessage({ type: 'yuliang:alert', payload: a }, '*');
     }
   });
 
   document.getElementById('pet').addEventListener('dblclick', () => {
     fetch('/api/v1/open-dashboard', { method: 'POST' }).catch(() => {});
     if (window.parent && window.parent !== window) {
-      window.parent.postMessage({ type: 'llmdock:open-dashboard' }, '*');
+      window.parent.postMessage({ type: 'yuliang:open-dashboard' }, '*');
     }
   });
 </script>

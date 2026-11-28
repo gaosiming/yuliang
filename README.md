@@ -1,6 +1,6 @@
 # 余粮 (YuLiang) — 跨平台本地大模型账号管理与自定义桌宠
 
-**余粮 (YuLiang)**（原开发代号 `LLM Dock`）是一款基于 **Tauri 2 (Rust + React/TypeScript)** 构建的跨平台（**Windows / macOS / Linux**）本地优先桌面常驻应用，核心解决**全市场大模型账号的自动识别、统一额度读取、多账号分身管理、重置提醒与多账号高效管理**，并提供**系统托盘 + 透明置顶 Live2D / 自定义素材桌面宠物**及**开源项目嵌入 SDK（适配 `gemron/Termexo` 等）**。
+**余粮 (YuLiang)**是一款基于 **Tauri 2 (Rust + React/TypeScript)** 构建的跨平台（**Windows / macOS / Linux**）本地优先桌面常驻应用，核心解决**全市场大模型账号的自动识别、统一额度读取、多账号分身管理、重置提醒与多账号高效管理**，并提供**系统托盘 + 透明置顶 Live2D / 自定义素材桌面宠物**及**开源项目嵌入 SDK（适配 `gemron/Termexo` 等）**。
 
 ## 核心特性
 

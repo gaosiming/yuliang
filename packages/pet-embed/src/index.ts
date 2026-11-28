@@ -54,7 +54,7 @@ export interface MountPetOptions {
 
 const DEFAULT_STATE: EmbeddedPetState = {
   mood: "happy",
-  headline: "LLM Dock 守护中",
+  headline: "余粮守护中",
   subtext: "点击展开额度速览 · 双击打开面板",
 };
 
@@ -62,7 +62,7 @@ const STYLES = `
 :host {
   all: initial;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  z-index: var(--llmdock-z-index, 9999);
+  z-index: var(--yuliang-z-index, 9999);
 }
 :host([position="bottom-right"]), :host(:not([position])) {
   position: fixed;
@@ -272,10 +272,10 @@ const STYLES = `
 `;
 
 /**
- * Framework-agnostic `<llm-dock-pet>` Custom Element with Shadow DOM isolation.
+ * Framework-agnostic `<yuliang-pet>` Custom Element with Shadow DOM isolation.
  * Works out-of-the-box in Angular (e.g. gemron/Termexo), React, Vue, Svelte, Electron, Tauri, and plain HTML.
  */
-export class LLMDockPetElement extends HTMLElement {
+export class YuLiangPetElement extends HTMLElement {
   static get observedAttributes(): string[] {
     return ["bridge-url", "mode", "scale", "model-url", "draggable"];
   }
@@ -326,7 +326,7 @@ export class LLMDockPetElement extends HTMLElement {
     this.state = { ...this.state, ...next };
     this.syncVisualState();
     this.dispatchEvent(
-      new CustomEvent("llmdock:state-change", {
+      new CustomEvent("yuliang:state-change", {
         detail: this.state,
         bubbles: true,
         composed: true,
@@ -355,7 +355,7 @@ export class LLMDockPetElement extends HTMLElement {
       this.alertTimer = window.setTimeout(() => bubble.classList.remove("show"), durationMs);
     }
     this.dispatchEvent(
-      new CustomEvent("llmdock:alert", {
+      new CustomEvent("yuliang:alert", {
         detail: alert,
         bubbles: true,
         composed: true,
@@ -365,7 +365,7 @@ export class LLMDockPetElement extends HTMLElement {
 
   public async refresh(): Promise<void> {
     this.dispatchEvent(
-      new CustomEvent("llmdock:refresh", { bubbles: true, composed: true })
+      new CustomEvent("yuliang:refresh", { bubbles: true, composed: true })
     );
     if (this.getMode() === "bridge") {
       const base = this.getBridgeUrl();
@@ -424,8 +424,8 @@ export class LLMDockPetElement extends HTMLElement {
         this.disconnectBridge();
         this.setState({
           mood: "offline",
-          headline: "未连接到 LLM Dock",
-          subtext: "启动 LLM Dock 桌面端或使用宿主手动推送模式",
+          headline: "未连接到余粮",
+          subtext: "启动余粮 (YuLiang) 桌面端或使用宿主手动推送模式",
         });
         this.reconnectTimer = window.setTimeout(() => {
           if (this.isConnected && this.getMode() === "bridge") {
@@ -477,7 +477,7 @@ export class LLMDockPetElement extends HTMLElement {
       <div id="root" class="root">
         <div id="panel" class="panel">
           <div class="panel-header">
-            <div id="pTitle" class="panel-title">LLM Dock 额度速览</div>
+            <div id="pTitle" class="panel-title">余粮 额度速览</div>
             <button id="pClose" class="close-x" title="收起">✕</button>
           </div>
           <div id="pSub" class="panel-sub"></div>
@@ -520,7 +520,7 @@ export class LLMDockPetElement extends HTMLElement {
           </svg>
           <div class="pill">
             <span id="dot" class="dot"></span>
-            <span id="pillText">LLM Dock</span>
+            <span id="pillText">余粮</span>
           </div>
         </div>
       </div>
@@ -551,7 +551,7 @@ export class LLMDockPetElement extends HTMLElement {
     btnRefresh?.addEventListener("click", () => this.refresh());
     btnHide?.addEventListener("click", () => {
       this.style.display = "none";
-      this.dispatchEvent(new CustomEvent("llmdock:hide", { bubbles: true, composed: true }));
+      this.dispatchEvent(new CustomEvent("yuliang:hide", { bubbles: true, composed: true }));
     });
 
     petWrap?.addEventListener("click", () => {
@@ -594,7 +594,7 @@ export class LLMDockPetElement extends HTMLElement {
 
   private triggerOpenDashboard(): void {
     this.dispatchEvent(
-      new CustomEvent("llmdock:open-dashboard", { bubbles: true, composed: true })
+      new CustomEvent("yuliang:open-dashboard", { bubbles: true, composed: true })
     );
     if (this.getMode() === "bridge") {
       fetch(`${this.getBridgeUrl()}/api/v1/open-dashboard`, { method: "POST" }).catch(() => {});
@@ -619,7 +619,7 @@ export class LLMDockPetElement extends HTMLElement {
           ? `最低 ${Math.round(this.state.lowestPct)}%`
           : this.state.mood === "offline"
           ? "离线模式"
-          : "LLM Dock";
+          : "余粮";
     }
 
     if (dot) {
@@ -686,7 +686,7 @@ export class LLMDockPetElement extends HTMLElement {
       `;
       row.addEventListener("click", () => {
         this.dispatchEvent(
-          new CustomEvent("llmdock:account-click", {
+          new CustomEvent("yuliang:account-click", {
             detail: acc,
             bubbles: true,
             composed: true,
@@ -706,18 +706,18 @@ function escapeHtml(str: string): string {
     .replace(/"/g, "&quot;");
 }
 
-export function registerLLMDockPet(tagName = "llm-dock-pet"): void {
+export function registerYuLiangPet(tagName = "yuliang-pet"): void {
   if (typeof customElements !== "undefined" && !customElements.get(tagName)) {
-    customElements.define(tagName, LLMDockPetElement);
+    customElements.define(tagName, YuLiangPetElement);
   }
 }
 
 /**
  * Convenience helper for imperative JS/TS integration in Angular, React, Vue, Electron, or Tauri apps.
  */
-export function mountLLMDockPet(options: MountPetOptions = {}): LLMDockPetElement {
-  registerLLMDockPet();
-  const el = document.createElement("llm-dock-pet") as LLMDockPetElement;
+export function mountYuLiangPet(options: MountPetOptions = {}): YuLiangPetElement {
+  registerYuLiangPet();
+  const el = document.createElement("yuliang-pet") as YuLiangPetElement;
   if (options.bridgeUrl) el.setAttribute("bridge-url", options.bridgeUrl);
   if (options.mode) el.setAttribute("mode", options.mode);
   if (options.position) el.setAttribute("position", options.position);
@@ -725,13 +725,13 @@ export function mountLLMDockPet(options: MountPetOptions = {}): LLMDockPetElemen
   if (options.scale) el.setAttribute("scale", String(options.scale));
   if (options.modelUrl) el.setAttribute("model-url", options.modelUrl);
   if (options.onOpenDashboard) {
-    el.addEventListener("llmdock:open-dashboard", () => options.onOpenDashboard?.());
+    el.addEventListener("yuliang:open-dashboard", () => options.onOpenDashboard?.());
   }
   if (options.onRefresh) {
-    el.addEventListener("llmdock:refresh", () => options.onRefresh?.());
+    el.addEventListener("yuliang:refresh", () => options.onRefresh?.());
   }
   if (options.onAccountClick) {
-    el.addEventListener("llmdock:account-click", (e) => {
+    el.addEventListener("yuliang:account-click", (e) => {
       options.onAccountClick?.((e as CustomEvent<EmbeddedAccountItem>).detail);
     });
   }
@@ -739,5 +739,5 @@ export function mountLLMDockPet(options: MountPetOptions = {}): LLMDockPetElemen
   return el;
 }
 
-// Auto-register `<llm-dock-pet>` when imported as a side-effect script
-registerLLMDockPet();
+// Auto-register `<yuliang-pet>` when imported as a side-effect script
+registerYuLiangPet();

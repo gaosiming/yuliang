@@ -46,7 +46,7 @@ declare global {
 
 const DEFAULT_PET_STATE: PetStatePayload = {
   mood: "happy",
-  headline: "LLM Dock 守护中",
+  headline: "余粮守护中",
   subtext: "双击我打开大模型账号总览",
   lowestAccountLabel: null,
   lowestPct: null,
@@ -408,7 +408,7 @@ export const PetApp: React.FC = () => {
         onMouseDown={handleStartDrag}
         onDoubleClick={handleOpenDashboard}
         className="relative w-[184px] h-[156px] flex items-center justify-center cursor-grab active:cursor-grabbing shrink-0"
-        title="拖拽移动 · 双击打开 LLM Dock 总览"
+        title="拖拽移动 · 双击打开余粮总览"
       >
         {/* Custom Live2D PixiJS Host */}
         <div
@@ -591,7 +591,7 @@ export const PetApp: React.FC = () => {
               ? activePack.name
               : activeModel
               ? activeModel.name
-              : "LLM Dock"}
+              : "余粮"}
           </span>
           {(activeModel || activePack) && <Sparkles className="w-2.5 h-2.5 text-cyan-400" />}
         </button>

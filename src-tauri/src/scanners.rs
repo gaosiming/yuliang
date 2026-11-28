@@ -1427,7 +1427,7 @@ mod tests {
 
     #[test]
     fn reads_multi_account_clone_credentials_from_dedicated_profile() {
-        let tmp = std::env::temp_dir().join(format!("llm_dock_clone_test_{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("yuliang_clone_test_{}", std::process::id()));
         let _ = fs::create_dir_all(&tmp);
         let env_file = tmp.join(".env.work");
         fs::write(
@@ -1455,7 +1455,7 @@ mod tests {
 
     #[test]
     fn recognizes_antigravity_and_agy_clone_profiles() {
-        let tmp = std::env::temp_dir().join(format!("llm_dock_agy_test_{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("yuliang_agy_test_{}", std::process::id()));
         let agy_work = tmp.join("antigravity-cli-work");
         let _ = fs::create_dir_all(&agy_work);
         fs::write(agy_work.join("settings.json"), r#"{"authMethod":"consumer"}"#).unwrap();

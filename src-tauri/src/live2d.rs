@@ -375,7 +375,7 @@ mod tests {
 
     #[test]
     fn generates_custom_pet_pack_from_user_assets() {
-        let tmp = std::env::temp_dir().join(format!("llm_dock_pet_gen_{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("yuliang_pet_gen_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         let src_dir = tmp.join("src_assets");
         let data_dir = tmp.join("app_data");
@@ -417,7 +417,7 @@ mod tests {
 
     #[test]
     fn imports_folder_of_mood_images_as_custom_pet_pack() {
-        let tmp = std::env::temp_dir().join(format!("llm_dock_pet_imp_{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("yuliang_pet_imp_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         let pack_src = tmp.join("my_shiba_pet");
         let data_dir = tmp.join("app_data");

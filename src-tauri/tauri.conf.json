@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "LLM Dock",
+  "productName": "YuLiang",
   "version": "0.1.0",
-  "identifier": "com.llmdock.app",
+  "identifier": "com.yuliang.app",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -15,7 +15,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "LLM Dock — 全平台大模型账号与额度管家",
+        "title": "余粮 (YuLiang) — 全平台大模型账号与额度管家",
         "url": "index.html",
         "width": 1160,
         "height": 760,
@@ -27,7 +27,7 @@
       },
       {
         "label": "pet",
-        "title": "LLM Dock Pet",
+        "title": "余粮桌宠 (YuLiang Pet)",
         "url": "pet.html",
         "width": 280,
         "height": 340,

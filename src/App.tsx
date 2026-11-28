@@ -297,7 +297,10 @@ export const App: React.FC = () => {
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h1 className="text-base font-bold tracking-tight text-white">LLM Dock</h1>
+                <h1 className="text-base font-bold tracking-tight text-white">余粮</h1>
+                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold tracking-wide bg-cyan-500/15 text-cyan-300 border border-cyan-500/25">
+                  YuLiang
+                </span>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-800 text-slate-300 border border-slate-700">
                   {summary?.platform || "Win / macOS / Linux"}
                 </span>
