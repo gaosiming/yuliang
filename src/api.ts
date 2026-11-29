@@ -139,9 +139,12 @@ export const api = {
       bypassFilter: params.bypassFilter ?? false,
     }),
   getPetDockState: () => invoke<PetDockState>("get_pet_dock_state"),
-  evaluatePetEdgeDock: () => invoke<PetDockState>("evaluate_pet_edge_dock"),
+  beginPetDrag: () => invoke<PetDockState>("begin_pet_drag"),
+  stepPetDrag: () => invoke<PetDockState>("step_pet_drag"),
+  endPetDrag: () => invoke<PetDockState>("end_pet_drag"),
   setPetDockPopout: (poppedOut: boolean) =>
     invoke<PetDockState>("set_pet_dock_popout", { poppedOut }),
+  setPetDockHold: (held: boolean) => invoke<void>("set_pet_dock_hold", { held }),
   dockPetToEdge: (edge: PetDockEdge) => invoke<PetDockState>("dock_pet_to_edge", { edge }),
 };
 

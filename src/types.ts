@@ -526,6 +526,9 @@ export type PetDockEdge = "none" | "left" | "right" | "top" | "bottom";
 export interface PetDockState {
   edge: PetDockEdge;
   peeking: boolean;
+  previewEdge?: PetDockEdge;
+  dragging?: boolean;
+  triggeredBy?: string;
 }
 
 

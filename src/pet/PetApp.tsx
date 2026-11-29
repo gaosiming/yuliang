@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ChevronLeft,
   ChevronRight,
@@ -123,11 +122,19 @@ export const PetApp: React.FC = () => {
   } | null>(null);
   const alertTimerRef = useRef<number | null>(null);
   const broadcastActionTimerRef = useRef<number | null>(null);
-  const retractTimerRef = useRef<number | null>(null);
   const greetingTimerRef = useRef<number | null>(null);
-  const isHoveredRef = useRef(false);
-  const isDraggingRef = useRef(false);
-  const dragOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const dragRafRef = useRef<number | null>(null);
+  const dragStepBusyRef = useRef(false);
+  const suppressClickUntilRef = useRef(0);
+  const activeMascotRef = useRef<"liangbao" | "starfleet">("liangbao");
+  const prevDockRef = useRef<PetDockState>({ edge: "none", peeking: false });
+
+  const showGreetingPill = (text: string, durationMs = 1650) => {
+    setPopoutGreeting(text);
+    if (greetingTimerRef.current) window.clearTimeout(greetingTimerRef.current);
+    greetingTimerRef.current = window.setTimeout(() => setPopoutGreeting(null), durationMs);
+  };
 
   const pulseBroadcastAction = (rawAction: string | null | undefined, ms = 2400) => {
     const valid: PetActionId[] = [
@@ -163,7 +170,9 @@ export const PetApp: React.FC = () => {
       setAccounts(accs);
       setSettings(cfg);
       setDockState(dock);
+      prevDockRef.current = dock;
       const selectedId = cfg.activeLive2dModelId ?? state.activeModelId;
+      activeMascotRef.current = resolveBuiltInMascotId(selectedId);
       const found =
         selectedId && selectedId !== BUILTIN_STARFLEET_ID
           ? models.find((m) => m.id === selectedId) || null
@@ -191,9 +200,27 @@ export const PetApp: React.FC = () => {
       }),
       listen<AppSettings>("settings://updated", (e) => {
         setSettings(e.payload);
+        activeMascotRef.current = resolveBuiltInMascotId(e.payload.activeLive2dModelId);
       }),
       listen<PetDockState>("pet://dock-changed", (e) => {
-        setDockState(e.payload);
+        const prev = prevDockRef.current;
+        const next = e.payload;
+        prevDockRef.current = next;
+        setDockState(next);
+
+        if (prev.peeking && !next.peeking && next.edge !== "none" && !next.dragging) {
+          setPopoutAnimKey((k) => k + 1);
+          if (next.triggeredBy === "hover") {
+            pulseBroadcastAction("happy_spin", 1700);
+            showGreetingPill(
+              activeMascotRef.current === "starfleet" ? "随时待命！⚡" : "来啦！✨",
+              1600
+            );
+          }
+        } else if (next.triggeredBy === "snap" && next.edge !== "none" && !next.peeking) {
+          pulseBroadcastAction("wave", 1400);
+          showGreetingPill("已贴边 · 移开鼠标自动躲藏", 1750);
+        }
       }),
       listen<PetAlertEvent>("pet://alert", (e) => {
         setActiveAlert(e.payload);
@@ -250,8 +277,8 @@ export const PetApp: React.FC = () => {
       window.clearInterval(clock);
       if (alertTimerRef.current) window.clearTimeout(alertTimerRef.current);
       if (broadcastActionTimerRef.current) window.clearTimeout(broadcastActionTimerRef.current);
-      if (retractTimerRef.current) window.clearTimeout(retractTimerRef.current);
       if (greetingTimerRef.current) window.clearTimeout(greetingTimerRef.current);
+      if (dragRafRef.current) window.cancelAnimationFrame(dragRafRef.current);
       unsubs.forEach((p) => p.then((fn) => fn()));
     };
   }, []);
@@ -375,129 +402,120 @@ export const PetApp: React.FC = () => {
     }
   };
 
-  const clearPendingRetract = () => {
-    if (retractTimerRef.current) {
-      window.clearTimeout(retractTimerRef.current);
-      retractTimerRef.current = null;
-    }
-  };
+  // True OS-cursor-driven drag with pointer capture on the persistent root container.
+  // Eliminates macOS startDragging() early-resolve snap-back, mid-drag Moved resize jumps,
+  // and ensures smooth dragging straight out of stealth-peek mode without losing capture.
+  const startPointerDrag = (e: React.PointerEvent, thresholdPx: number) => {
+    if (e.button !== 0 || !isTauriRuntime()) return;
+    if ((e.target as HTMLElement | null)?.closest("button, input, textarea, a")) return;
 
-  const triggerJoyfulPopout = async (withGreeting = true) => {
-    clearPendingRetract();
-    isHoveredRef.current = true;
-    if (!isTauriRuntime()) return;
-    if (dockState.edge !== "none" && dockState.peeking) {
-      setPopoutAnimKey((k) => k + 1);
-      pulseBroadcastAction("happy_spin", 1700);
-      if (withGreeting) {
-        const isStarfleet =
-          resolveBuiltInMascotId(settings?.activeLive2dModelId ?? petState.activeModelId) ===
-          "starfleet";
-        const greeting = isStarfleet ? "随时待命！⚡" : "来啦！✨";
-        setPopoutGreeting(greeting);
-        if (greetingTimerRef.current) window.clearTimeout(greetingTimerRef.current);
-        greetingTimerRef.current = window.setTimeout(() => setPopoutGreeting(null), 1650);
-      }
-      try {
-        const next = await api.setPetDockPopout(true);
-        setDockState(next);
-      } catch {
-        // ignore
-      }
-    }
-  };
+    const pointerId = e.pointerId;
+    const startX = e.screenX;
+    const startY = e.screenY;
+    let dragStarted = false;
+    let finished = false;
+    let captureTarget: HTMLElement | null = null;
 
-  const scheduleAutoRetract = (delayMs = 540) => {
-    clearPendingRetract();
-    if (!isTauriRuntime()) return;
-    if (dockState.edge === "none" || dockState.peeking) return;
-    retractTimerRef.current = window.setTimeout(async () => {
-      retractTimerRef.current = null;
-      if (
-        isHoveredRef.current ||
-        isDraggingRef.current ||
-        Boolean(pairingQueue[0] || broadcastQueue[0] || activeAlert || debugPreview)
-      ) {
-        return;
-      }
-      try {
-        const next = await api.setPetDockPopout(false);
-        setDockState(next);
-      } catch {
-        // ignore
-      }
-    }, delayMs);
-  };
-
-  const handleRootMouseEnter = () => {
-    isHoveredRef.current = true;
-    clearPendingRetract();
-    handleMouseEnterInteractive();
-  };
-
-  const handleRootMouseLeave = () => {
-    isHoveredRef.current = false;
-    if (dockState.edge !== "none" && !dockState.peeking) {
-      scheduleAutoRetract(520);
-    }
-  };
-
-  const handleStartDragImmediate = async (e: React.MouseEvent) => {
-    if (e.button !== 0) return;
-    if ((e.target as HTMLElement | null)?.closest("button")) return;
-    if (isTauriRuntime()) {
-      clearPendingRetract();
-      isDraggingRef.current = true;
-      try {
-        await getCurrentWindow().startDragging();
-      } catch {
-        // ignore drag cancel
-      } finally {
-        isDraggingRef.current = false;
-        api
-          .evaluatePetEdgeDock()
-          .then(setDockState)
-          .catch(() => {});
-      }
-    }
-  };
-
-  // On the mascot character itself, delay OS window drag until pointer moves >= 5px
-  // so quick left-clicks trigger playful Live2D actions (poke / wave / scan / boost / spin)
-  const handleCharacterMouseDown = (e: React.MouseEvent) => {
-    if (e.button !== 0) return;
-    dragOriginRef.current = { x: e.clientX, y: e.clientY };
-  };
-
-  const handleCharacterMouseMove = async (e: React.MouseEvent) => {
-    if (!dragOriginRef.current || (e.buttons & 1) === 0) return;
-    const dx = Math.abs(e.clientX - dragOriginRef.current.x);
-    const dy = Math.abs(e.clientY - dragOriginRef.current.y);
-    if (dx >= 5 || dy >= 5) {
-      dragOriginRef.current = null;
-      if (isTauriRuntime()) {
-        clearPendingRetract();
-        isDraggingRef.current = true;
+    const scheduleStep = () => {
+      if (finished || !dragStarted || dragRafRef.current !== null) return;
+      dragRafRef.current = window.requestAnimationFrame(async () => {
+        dragRafRef.current = null;
+        if (finished || !dragStarted || dragStepBusyRef.current) return;
+        dragStepBusyRef.current = true;
         try {
-          await getCurrentWindow().startDragging();
+          await api.stepPetDrag();
         } catch {
-          // ignore drag cancel
+          // ignore transient cursor read error
         } finally {
-          isDraggingRef.current = false;
-          api
-            .evaluatePetEdgeDock()
-            .then(setDockState)
-            .catch(() => {});
+          dragStepBusyRef.current = false;
+        }
+      });
+    };
+
+    const cleanupAndFinish = () => {
+      if (finished) return;
+      finished = true;
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onUp, true);
+      window.removeEventListener("blur", onUp, true);
+      if (dragRafRef.current !== null) {
+        window.cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
+      if (captureTarget) {
+        try {
+          if (captureTarget.hasPointerCapture(pointerId)) {
+            captureTarget.releasePointerCapture(pointerId);
+          }
+        } catch {
+          // ignore
         }
       }
-    }
-  };
+      if (dragStarted) {
+        suppressClickUntilRef.current = Date.now() + 260;
+        api
+          .endPetDrag()
+          .then((next) => {
+            prevDockRef.current = next;
+            setDockState(next);
+          })
+          .catch(() => {});
+      }
+    };
 
-  const handleCharacterMouseUp = () => {
-    dragOriginRef.current = null;
+    const activateDrag = () => {
+      if (dragStarted || finished) return;
+      dragStarted = true;
+      captureTarget = rootRef.current;
+      try {
+        captureTarget?.setPointerCapture(pointerId);
+      } catch {
+        // ignore if unsupported
+      }
+      api
+        .beginPetDrag()
+        .then((next) => {
+          prevDockRef.current = next;
+          setDockState(next);
+          if (!finished) scheduleStep();
+        })
+        .catch(() => {});
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      if (finished) return;
+      if ((ev.buttons & 1) === 0) {
+        cleanupAndFinish();
+        return;
+      }
+      if (!dragStarted) {
+        const dx = Math.abs(ev.screenX - startX);
+        const dy = Math.abs(ev.screenY - startY);
+        if (dx >= thresholdPx || dy >= thresholdPx) {
+          activateDrag();
+        }
+        return;
+      }
+      scheduleStep();
+    };
+
+    const onUp = () => {
+      cleanupAndFinish();
+    };
+
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", onUp, true);
+    window.addEventListener("blur", onUp, true);
+
+    if (thresholdPx <= 0) {
+      activateDrag();
+    }
   };
 
   const handleOpenDashboard = () => {
+    if (Date.now() < suppressClickUntilRef.current) return;
     if (isTauriRuntime()) {
       api.showMainWindow().catch(() => {});
     }
@@ -513,7 +531,6 @@ export const PetApp: React.FC = () => {
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    clearPendingRetract();
     if (isTauriRuntime()) {
       api.showPetContextMenu().catch(() => {});
     }
@@ -523,27 +540,20 @@ export const PetApp: React.FC = () => {
   const activeBroadcast = !activePairing ? broadcastQueue[0] || null : null;
   const hasInteractiveBubble = Boolean(activePairing || activeBroadcast);
 
-  // Auto pop-out when any notification/broadcast/alert arrives while stealth-peeking,
-  // and gently tuck back once dismissed if the mouse isn't hovering.
+  // Inform native OS-cursor hover watchdog whether alerts/bubbles/debug require staying popped out.
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const needsVisible = hasInteractiveBubble || Boolean(activeAlert) || Boolean(debugPreview);
-    if (needsVisible) {
-      clearPendingRetract();
-      if (dockState.edge !== "none" && dockState.peeking) {
-        setPopoutAnimKey((k) => k + 1);
-        api
-          .setPetDockPopout(true)
-          .then(setDockState)
-          .catch(() => {});
-      }
-    } else if (
-      dockState.edge !== "none" &&
-      !dockState.peeking &&
-      !isHoveredRef.current &&
-      !isDraggingRef.current
-    ) {
-      scheduleAutoRetract(680);
+    api.setPetDockHold(needsVisible).catch(() => {});
+    if (needsVisible && dockState.edge !== "none" && dockState.peeking) {
+      setPopoutAnimKey((k) => k + 1);
+      api
+        .setPetDockPopout(true)
+        .then((next) => {
+          prevDockRef.current = next;
+          setDockState(next);
+        })
+        .catch(() => {});
     }
   }, [hasInteractiveBubble, activeAlert, debugPreview, dockState.edge, dockState.peeking]);
 
@@ -661,54 +671,99 @@ export const PetApp: React.FC = () => {
   const isStealthPeeking =
     dockState.edge !== "none" &&
     dockState.peeking &&
+    !dockState.dragging &&
     !hasInteractiveBubble &&
     !activeAlert &&
     !debugPreview;
 
-  if (isStealthPeeking && dockState.edge !== "none") {
-    return (
-      <EdgePeekMascot
-        edge={dockState.edge}
-        mascot={effectiveBuiltInMascot}
-        mood={effectiveMood}
-        customPack={!live2dLoaded && !forceBuiltInPreview ? activePack : null}
-        unreadCount={broadcastQueue.length + pairingQueue.length}
-        onMouseEnter={() => {
-          handleMouseEnterInteractive();
-          triggerJoyfulPopout(true);
-        }}
-        onMouseDown={handleCharacterMouseDown}
-        onMouseMove={handleCharacterMouseMove}
-        onMouseUp={handleCharacterMouseUp}
-        onContextMenu={handleContextMenu}
-      />
-    );
-  }
-
   const dockPopClass =
-    dockState.edge !== "none" && !dockState.peeking && popoutAnimKey > 0
+    dockState.edge !== "none" && !dockState.peeking && !dockState.dragging && popoutAnimKey > 0
       ? `animate-dock-pop-${dockState.edge}`
       : "";
 
+  const previewEdge =
+    dockState.dragging && dockState.previewEdge && dockState.previewEdge !== "none"
+      ? dockState.previewEdge
+      : null;
+
+  const previewLabel =
+    previewEdge === "left"
+      ? "🧲 松手贴左侧躲藏"
+      : previewEdge === "right"
+      ? "🧲 松手贴右侧躲藏"
+      : previewEdge === "top"
+      ? "🧲 松手贴顶部躲藏"
+      : previewEdge === "bottom"
+      ? "🧲 松手贴底部躲藏"
+      : null;
+
   return (
     <div
-      onMouseEnter={handleRootMouseEnter}
-      onMouseLeave={handleRootMouseLeave}
+      ref={rootRef}
+      onClickCapture={(e) => {
+        if (Date.now() < suppressClickUntilRef.current) {
+          e.stopPropagation();
+          e.preventDefault();
+        }
+      }}
+      onMouseEnter={handleMouseEnterInteractive}
       onContextMenu={handleContextMenu}
-      className={`w-screen h-screen bg-transparent flex flex-col items-center px-1.5 overflow-hidden relative ${dockPopClass} ${
-        hasInteractiveBubble
-          ? "justify-end pb-1"
-          : characterVisible
-          ? "justify-start"
-          : "justify-center"
-      }`}
+      className="w-screen h-screen bg-transparent overflow-hidden relative"
     >
-      {/* Joyful Greeting Pill when popping out from stealth edge-dock */}
-      {popoutGreeting && !hasInteractiveBubble && !activeAlert && (
-        <div className="pointer-events-none absolute top-1 left-1/2 z-30 px-2.5 py-0.5 rounded-full bg-slate-950/92 border border-cyan-400/55 shadow-[0_4px_14px_rgba(0,0,0,0.65)] text-[11px] font-bold text-cyan-200 whitespace-nowrap animate-pet-greeting">
-          {popoutGreeting}
-        </div>
-      )}
+      {isStealthPeeking && dockState.edge !== "none" ? (
+        <EdgePeekMascot
+          edge={dockState.edge}
+          mascot={effectiveBuiltInMascot}
+          mood={effectiveMood}
+          customPack={!live2dLoaded && !forceBuiltInPreview ? activePack : null}
+          unreadCount={broadcastQueue.length + pairingQueue.length}
+          onMouseEnter={() => {
+            handleMouseEnterInteractive();
+            if (isTauriRuntime()) {
+              api.setPetDockPopout(true).catch(() => {});
+            }
+          }}
+          onPointerDown={(e) => startPointerDrag(e, 5)}
+          onContextMenu={handleContextMenu}
+        />
+      ) : (
+        <div
+          className={`w-full h-full bg-transparent flex flex-col items-center px-1.5 overflow-hidden relative ${dockPopClass} ${
+            hasInteractiveBubble
+              ? "justify-end pb-1"
+              : characterVisible
+              ? "justify-start"
+              : "justify-center"
+          }`}
+        >
+          {/* Live Magnetic Edge-Snap Preview Rail & Pill while dragging near any of the 4 screen edges */}
+          {previewEdge && (
+            <>
+              <div
+                className={`pointer-events-none absolute z-30 bg-cyan-400 shadow-[0_0_12px_rgba(34,211,238,0.95)] rounded-full transition-opacity ${
+                  previewEdge === "left"
+                    ? "left-0.5 top-4 bottom-4 w-1"
+                    : previewEdge === "right"
+                    ? "right-0.5 top-4 bottom-4 w-1"
+                    : previewEdge === "top"
+                    ? "top-0.5 left-6 right-6 h-1"
+                    : "bottom-0.5 left-6 right-6 h-1"
+                }`}
+              />
+              {previewLabel && (
+                <div className="pointer-events-none absolute top-1.5 left-1/2 -translate-x-1/2 z-30 px-2.5 py-0.5 rounded-full bg-slate-950/92 border border-cyan-400/75 shadow-[0_4px_14px_rgba(0,0,0,0.7)] text-[11px] font-bold text-cyan-200 whitespace-nowrap">
+                  {previewLabel}
+                </div>
+              )}
+            </>
+          )}
+
+          {/* Joyful Greeting Pill when popping out from stealth edge-dock */}
+          {popoutGreeting && !previewEdge && !hasInteractiveBubble && !activeAlert && (
+            <div className="pointer-events-none absolute top-1 left-1/2 z-30 px-2.5 py-0.5 rounded-full bg-slate-950/92 border border-cyan-400/55 shadow-[0_4px_14px_rgba(0,0,0,0.65)] text-[11px] font-bold text-cyan-200 whitespace-nowrap animate-pet-greeting">
+              {popoutGreeting}
+            </div>
+          )}
 
       {/* Interactive Pairing Approval Bubble (Zero Silent Trust!) */}
       {activePairing && (
@@ -884,16 +939,14 @@ export const PetApp: React.FC = () => {
       {characterVisible && (
         <div
           onMouseEnter={handleMouseEnterInteractive}
-          onMouseDown={handleCharacterMouseDown}
-          onMouseMove={handleCharacterMouseMove}
-          onMouseUp={handleCharacterMouseUp}
+          onPointerDown={(e) => startPointerDrag(e, 5)}
           onDoubleClick={handleOpenDashboard}
           onWheel={handleTickerWheel}
           onContextMenu={handleContextMenu}
           className={`relative w-[204px] h-[184px] flex items-center justify-center overflow-visible cursor-grab active:cursor-grabbing shrink-0 ${
             showCarouselArea ? "-mb-3" : ""
           }`}
-          title="单击互动 · 拖拽移动 · 双击打开总览 · 滚轮切换额度 · 右键打开菜单"
+          title="单击互动 · 拖拽移动 · 靠近屏幕四边松手吸附 · 双击打开总览 · 右键打开菜单"
         >
           {/* Custom Live2D PixiJS Host */}
           <div
@@ -940,12 +993,12 @@ export const PetApp: React.FC = () => {
             handleMouseEnterInteractive();
           }}
           onMouseLeave={() => setTickerHovered(false)}
-          onMouseDown={handleStartDragImmediate}
+          onPointerDown={(e) => startPointerDrag(e, 3)}
           onWheel={handleTickerWheel}
           onContextMenu={handleContextMenu}
           onDoubleClick={handleOpenDashboard}
           className="relative z-10 w-[260px] rounded-2xl bg-gradient-to-b from-[#131C31] to-[#080D1A] border border-slate-300/35 shadow-[0_6px_14px_rgba(0,0,0,0.72),0_0_0_1.5px_rgba(2,6,23,0.96),inset_0_1px_0_rgba(255,255,255,0.18)] px-2.5 py-1.5 pointer-events-auto select-none cursor-grab active:cursor-grabbing"
-          title="左键拖拽 · 滚轮切换账号 · 双击打开总览 · 右键菜单"
+          title="左键拖拽 · 靠近屏幕四边松手吸附 · 滚轮切换账号 · 双击打开总览 · 右键菜单"
         >
           <div
             key={`${currentCarouselAccount.id}-${normalizedCarouselIndex}`}
@@ -1097,7 +1150,7 @@ export const PetApp: React.FC = () => {
         </div>
       ) : showCarouselArea && (!characterVisible || (carouselMode === "custom" && accounts.length > 0)) ? (
         <div
-          onMouseDown={handleStartDragImmediate}
+          onPointerDown={(e) => startPointerDrag(e, 3)}
           onDoubleClick={handleOpenDashboard}
           onContextMenu={handleContextMenu}
           className="relative z-10 w-[260px] rounded-2xl bg-gradient-to-b from-[#131C31] to-[#080D1A] border border-slate-300/35 shadow-[0_6px_14px_rgba(0,0,0,0.72),0_0_0_1.5px_rgba(2,6,23,0.96),inset_0_1px_0_rgba(255,255,255,0.18)] px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-slate-100 pointer-events-auto cursor-grab active:cursor-grabbing"
@@ -1114,6 +1167,8 @@ export const PetApp: React.FC = () => {
           </button>
         </div>
       ) : null}
+        </div>
+      )}
     </div>
   );
 };

@@ -10,9 +10,7 @@ interface EdgePeekMascotProps {
   customPack?: CustomPetPackManifest | null;
   unreadCount?: number;
   onMouseEnter: () => void;
-  onMouseDown: (e: React.MouseEvent) => void;
-  onMouseMove: (e: React.MouseEvent) => void;
-  onMouseUp: () => void;
+  onPointerDown: (e: React.PointerEvent) => void;
   onContextMenu: (e: React.MouseEvent) => void;
 }
 
@@ -43,9 +41,7 @@ export const EdgePeekMascot: React.FC<EdgePeekMascotProps> = ({
   customPack,
   unreadCount = 0,
   onMouseEnter,
-  onMouseDown,
-  onMouseMove,
-  onMouseUp,
+  onPointerDown,
   onContextMenu,
 }) => {
   // Base artwork is drawn peeking UPWARD from the bottom rim (y=72 is the screen edge).
@@ -83,9 +79,7 @@ export const EdgePeekMascot: React.FC<EdgePeekMascotProps> = ({
   return (
     <div
       onMouseEnter={onMouseEnter}
-      onMouseDown={onMouseDown}
-      onMouseMove={onMouseMove}
-      onMouseUp={onMouseUp}
+      onPointerDown={onPointerDown}
       onContextMenu={onContextMenu}
       className={`w-screen h-screen bg-transparent flex ${alignClass} overflow-hidden relative select-none cursor-pointer group`}
       title="余粮办公搭子正在贴边悄悄守护 · 移入鼠标唤醒 · 拖拽脱离边缘 · 右键菜单"

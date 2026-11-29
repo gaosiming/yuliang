@@ -466,13 +466,27 @@ fn get_pet_dock_state(state: State<'_, AppState>) -> PetDockState {
 }
 
 #[tauri::command]
-fn evaluate_pet_edge_dock(app: AppHandle, state: State<'_, AppState>) -> PetDockState {
+fn begin_pet_drag(app: AppHandle, state: State<'_, AppState>) -> PetDockState {
     let settings = state.storage.get_settings().unwrap_or_default();
     let base = base_pet_window_size(&settings);
     let extra_h = state.pet_bubble_extra_height.load(Ordering::Relaxed) as f64;
-    state
-        .pet_dock
-        .evaluate_edge_snap(&app, &settings, base, extra_h)
+    state.pet_dock.begin_drag(&app, base, extra_h)
+}
+
+#[tauri::command]
+fn step_pet_drag(app: AppHandle, state: State<'_, AppState>) -> PetDockState {
+    let settings = state.storage.get_settings().unwrap_or_default();
+    let base = base_pet_window_size(&settings);
+    let extra_h = state.pet_bubble_extra_height.load(Ordering::Relaxed) as f64;
+    state.pet_dock.step_drag(&app, &settings, base, extra_h)
+}
+
+#[tauri::command]
+fn end_pet_drag(app: AppHandle, state: State<'_, AppState>) -> PetDockState {
+    let settings = state.storage.get_settings().unwrap_or_default();
+    let base = base_pet_window_size(&settings);
+    let extra_h = state.pet_bubble_extra_height.load(Ordering::Relaxed) as f64;
+    state.pet_dock.end_drag(&app, &settings, base, extra_h)
 }
 
 #[tauri::command]
@@ -484,9 +498,12 @@ fn set_pet_dock_popout(
     let settings = state.storage.get_settings().unwrap_or_default();
     let base = base_pet_window_size(&settings);
     let extra_h = state.pet_bubble_extra_height.load(Ordering::Relaxed) as f64;
-    state
-        .pet_dock
-        .set_popout(&app, base, extra_h, popped_out)
+    state.pet_dock.set_popout(&app, base, extra_h, popped_out)
+}
+
+#[tauri::command]
+fn set_pet_dock_hold(state: State<'_, AppState>, held: bool) {
+    state.pet_dock.set_hold_open(held);
 }
 
 #[tauri::command]
@@ -779,6 +796,9 @@ fn show_pet_context_menu(app: AppHandle, state: State<'_, AppState>) -> Result<(
     let Some(pet) = app.get_webview_window("pet") else {
         return Ok(());
     };
+    state
+        .pet_dock
+        .hold_popout_for(std::time::Duration::from_secs(5));
     let settings = state.storage.get_settings().unwrap_or_default();
 
     let open_dashboard =
@@ -2259,35 +2279,24 @@ pub fn run() {
                 tray_carousel_notify: tray_carousel_notify.clone(),
             });
 
-            // Auto-snap pet to any of the 4 screen edges when user finishes dragging it near an edge
-            if let Some(pet_win) = app.get_webview_window("pet") {
-                let dock_handle = app.handle().clone();
-                let dock_storage = storage.clone();
-                let dock_ctrl = pet_dock.clone();
-                let dock_extra = pet_bubble_extra_height.clone();
-                pet_win.on_window_event(move |event| {
-                    if let WindowEvent::Moved(_) = event {
-                        if dock_ctrl.is_programmatic_move() {
-                            return;
-                        }
-                        let seq = dock_ctrl.bump_move_seq();
-                        let h = dock_handle.clone();
-                        let st = dock_storage.clone();
-                        let ctrl = dock_ctrl.clone();
-                        let extra = dock_extra.clone();
-                        tauri::async_runtime::spawn(async move {
-                            tokio::time::sleep(std::time::Duration::from_millis(260)).await;
-                            if ctrl.current_move_seq() != seq || ctrl.is_programmatic_move() {
-                                return;
-                            }
-                            let cur_settings = st.get_settings().unwrap_or_default();
-                            let base = base_pet_window_size(&cur_settings);
-                            let extra_h = extra.load(Ordering::Relaxed) as f64;
-                            let _ = ctrl.evaluate_edge_snap(&h, &cur_settings, base, extra_h);
-                        });
+            // Native OS-cursor hover watchdog (100ms): drives flicker-free pop-out on hover
+            // and gentle auto-retract on mouse leave using real OS cursor coordinates.
+            let dock_handle = app.handle().clone();
+            let dock_storage = storage.clone();
+            let dock_ctrl = pet_dock.clone();
+            let dock_extra = pet_bubble_extra_height.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    if dock_ctrl.current_state().edge == "none" {
+                        continue;
                     }
-                });
-            }
+                    let cur_settings = dock_storage.get_settings().unwrap_or_default();
+                    let base = base_pet_window_size(&cur_settings);
+                    let extra_h = dock_extra.load(Ordering::Relaxed) as f64;
+                    dock_ctrl.tick_cursor_hover(&dock_handle, base, extra_h);
+                }
+            });
 
             // Cross-platform OS system notification proxy listener (macOS db2 / Windows wpndatabase / Linux D-Bus)
             spawn_os_notification_proxy_listener(
@@ -2607,8 +2616,11 @@ pub fn run() {
             open_os_notification_permission_settings_cmd,
             trigger_test_os_notification_proxy,
             get_pet_dock_state,
-            evaluate_pet_edge_dock,
+            begin_pet_drag,
+            step_pet_drag,
+            end_pet_drag,
             set_pet_dock_popout,
+            set_pet_dock_hold,
             dock_pet_to_edge,
         ])
         .run(tauri::generate_context!())
