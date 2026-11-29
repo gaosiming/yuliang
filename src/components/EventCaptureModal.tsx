@@ -2,8 +2,10 @@ import React, { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   Activity,
+  BellRing,
   Check,
   Copy,
+  ExternalLink,
   FileSearch,
   KeyRound,
   Play,
@@ -14,6 +16,7 @@ import {
   Sparkles,
   Terminal,
   Trash2,
+  VolumeX,
   X,
 } from "lucide-react";
 import { api, isTauriRuntime } from "../api";
@@ -25,8 +28,11 @@ import type {
   CapturedEventLog,
   EventCaptureRule,
   LocalTrustInfo,
+  OsNotificationProxyConfig,
+  OsNotificationProxyStatus,
   PendingPairingRequest,
   PetMood,
+  ProxiedOsNotification,
   WatchedAccountSource,
 } from "../types";
 
@@ -36,6 +42,18 @@ interface EventCaptureModalProps {
   onSettingsChange: (next: AppSettings) => Promise<void>;
   onClose: () => void;
 }
+
+const DEFAULT_OS_PROXY_CONFIG: OsNotificationProxyConfig = {
+  enabled: true,
+  filterMode: "all_except_blocked",
+  blockedApps: ["com.yuliang.app", "YuLiang", "余粮"],
+  allowedApps: [],
+  keywordExclude: [],
+  dedupWindowSeconds: 15,
+  clickToActivateSource: true,
+  interactiveBubble: true,
+  ttlSeconds: 24,
+};
 
 const EVENT_KIND_OPTIONS: Array<{ id: string; label: string; badge: string }> = [
   { id: "task.completed", label: "任务完成", badge: "emerald" },
@@ -66,12 +84,18 @@ export const EventCaptureModal: React.FC<EventCaptureModalProps> = ({
   onSettingsChange,
   onClose,
 }) => {
-  const [tab, setTab] = useState<"accounts" | "rules" | "live">("accounts");
+  const [tab, setTab] = useState<"os_proxy" | "accounts" | "rules" | "live">("os_proxy");
   const [watchedAccounts, setWatchedAccounts] = useState<WatchedAccountSource[]>([]);
   const [rules, setRules] = useState<EventCaptureRule[]>([]);
   const [events, setEvents] = useState<CapturedEventLog[]>([]);
   const [trustInfo, setTrustInfo] = useState<LocalTrustInfo | null>(null);
   const [pendingPairings, setPendingPairings] = useState<PendingPairingRequest[]>([]);
+  const [osProxyConfig, setOsProxyConfig] =
+    useState<OsNotificationProxyConfig>(DEFAULT_OS_PROXY_CONFIG);
+  const [osProxyStatus, setOsProxyStatus] = useState<OsNotificationProxyStatus | null>(null);
+  const [proxiedHistory, setProxiedHistory] = useState<ProxiedOsNotification[]>([]);
+  const [newFilterAppInput, setNewFilterAppInput] = useState("");
+  const [newKeywordInput, setNewKeywordInput] = useState("");
   const [toast, setToast] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -107,26 +131,49 @@ export const EventCaptureModal: React.FC<EventCaptureModalProps> = ({
 
   const flashToast = (msg: string) => {
     setToast(msg);
-    window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2800);
+    window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
   };
 
   const loadAll = async () => {
     if (!isTauriRuntime()) return;
     try {
-      const [sources, ruleList, history, trust, pending] = await Promise.all([
-        api.listWatchedAccountSources(),
-        api.listEventCaptureRules(),
-        api.listCapturedEvents(),
-        api.getLocalTrustInfo(),
-        api.listPendingPairings(),
-      ]);
+      const [sources, ruleList, history, trust, pending, proxyCfg, proxySt, proxyList] =
+        await Promise.all([
+          api.listWatchedAccountSources(),
+          api.listEventCaptureRules(),
+          api.listCapturedEvents(),
+          api.getLocalTrustInfo(),
+          api.listPendingPairings(),
+          api.getOsNotificationProxyConfig(),
+          api.getOsNotificationProxyStatus(),
+          api.listProxiedOsNotifications(),
+        ]);
       setWatchedAccounts(sources);
       setRules(ruleList);
       setEvents(history);
       setTrustInfo(trust);
       setPendingPairings(pending);
+      setOsProxyConfig(proxyCfg);
+      setOsProxyStatus(proxySt);
+      setProxiedHistory(proxyList);
     } catch (e) {
       flashToast(`加载失败: ${String(e)}`);
+    }
+  };
+
+  const persistOsProxyConfig = async (
+    next: OsNotificationProxyConfig,
+    feedback?: string
+  ) => {
+    setOsProxyConfig(next);
+    if (!isTauriRuntime()) return;
+    try {
+      const saved = await api.saveOsNotificationProxyConfig(next);
+      setOsProxyConfig(saved);
+      setOsProxyStatus(await api.getOsNotificationProxyStatus());
+      if (feedback) flashToast(feedback);
+    } catch (e) {
+      flashToast(`保存系统通知代理配置失败: ${String(e)}`);
     }
   };
 
@@ -136,6 +183,15 @@ export const EventCaptureModal: React.FC<EventCaptureModalProps> = ({
     const unsubs = [
       listen<CapturedEventLog>("pet://captured-event", (e) => {
         setEvents((prev) => [e.payload, ...prev.filter((i) => i.id !== e.payload.id)].slice(0, 60));
+      }),
+      listen<ProxiedOsNotification>("pet://os-notification-proxied", (e) => {
+        setProxiedHistory((prev) =>
+          [e.payload, ...prev.filter((i) => i.id !== e.payload.id)].slice(0, 60)
+        );
+        api.getOsNotificationProxyStatus().then(setOsProxyStatus).catch(() => {});
+      }),
+      listen<OsNotificationProxyConfig>("os-proxy://config-updated", (e) => {
+        setOsProxyConfig(e.payload);
       }),
       listen("pet://pairing-queued", () => loadAll()),
       listen("pet://pairing-resolved", () => loadAll()),
@@ -338,7 +394,23 @@ const { token } = await res.json(); // HTTP 200 立即返回，零弹窗打扰�
         )}
 
         {/* Tabs */}
-        <div className="px-6 pt-3 border-b border-slate-800 flex items-center gap-2">
+        <div className="px-6 pt-3 border-b border-slate-800 flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setTab("os_proxy")}
+            className={`px-3.5 py-2 text-xs font-semibold border-b-2 transition flex items-center gap-1.5 ${
+              tab === "os_proxy"
+                ? "border-cyan-400 text-cyan-300"
+                : "border-transparent text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <BellRing className="w-3.5 h-3.5" />
+            系统通知代理 (托管广播)
+            {osProxyStatus && osProxyStatus.proxiedCount > 0 && (
+              <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-cyan-500/20 text-cyan-200 text-[10px] font-mono">
+                {osProxyStatus.proxiedCount}
+              </span>
+            )}
+          </button>
           <button
             onClick={() => setTab("accounts")}
             className={`px-3.5 py-2 text-xs font-semibold border-b-2 transition flex items-center gap-1.5 ${
@@ -381,6 +453,457 @@ const { token } = await res.json(); // HTTP 200 立即返回，零弹窗打扰�
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-5">
+          {tab === "os_proxy" && (
+            <div className="space-y-4">
+              {/* Live OS Backend Status & Master Switch */}
+              <div className="p-4 rounded-2xl bg-slate-950/85 border border-slate-800 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-bold text-white">
+                        系统通知托管到余粮桌宠
+                      </span>
+                      <span
+                        className={`text-[10px] px-2 py-0.5 rounded-full font-semibold border ${
+                          osProxyStatus?.state === "active"
+                            ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                            : osProxyStatus?.state === "needs_permission"
+                            ? "bg-amber-500/15 border-amber-500/45 text-amber-200"
+                            : "bg-slate-800 border-slate-700 text-slate-400"
+                        }`}
+                      >
+                        {osProxyStatus?.state === "active"
+                          ? "● 实时监听代理中"
+                          : osProxyStatus?.state === "needs_permission"
+                          ? "需要系统隐私授权"
+                          : osProxyStatus?.state === "paused"
+                          ? "已暂停代理"
+                          : "等待系统通知通道"}
+                      </span>
+                      {osProxyStatus && (
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-mono">
+                          {osProxyStatus.backend}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-400 leading-relaxed">
+                      {osProxyStatus?.detail ||
+                        "任意桌面应用发送系统通知时，自动代理为余粮桌宠交互气泡；内置防自循环保护，点击气泡可直达原应用或一键屏蔽该应用。"}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      onClick={() =>
+                        persistOsProxyConfig(
+                          { ...osProxyConfig, enabled: !osProxyConfig.enabled },
+                          osProxyConfig.enabled
+                            ? "已暂停系统通知代理"
+                            : "已开启全系统通知代理到桌宠"
+                        )
+                      }
+                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
+                        osProxyConfig.enabled
+                          ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                          : "bg-slate-800 border-slate-700 text-slate-400"
+                      }`}
+                    >
+                      {osProxyConfig.enabled ? "已开启托管" : "开启托管"}
+                    </button>
+                    {osProxyStatus?.canOpenPermissionSettings && (
+                      <button
+                        onClick={async () => {
+                          try {
+                            const msg = await api.openOsNotificationPermissionSettings();
+                            flashToast(msg);
+                          } catch (e) {
+                            flashToast(String(e));
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-xs font-medium text-amber-200 flex items-center gap-1"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" /> 系统授权设置
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {osProxyStatus?.permissionHint && (
+                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/35 text-xs text-amber-100 leading-relaxed">
+                    {osProxyStatus.permissionHint}
+                  </div>
+                )}
+
+                {/* Proxy behavior switches */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 pt-2 border-t border-slate-800/80 text-xs">
+                  <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={osProxyConfig.clickToActivateSource}
+                      onChange={(e) =>
+                        persistOsProxyConfig(
+                          { ...osProxyConfig, clickToActivateSource: e.target.checked },
+                          "已更新气泡点击唤起源应用设置"
+                        )
+                      }
+                    />
+                    点击桌宠气泡自动唤起源应用
+                  </label>
+                  <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={osProxyConfig.interactiveBubble}
+                      onChange={(e) =>
+                        persistOsProxyConfig(
+                          { ...osProxyConfig, interactiveBubble: e.target.checked },
+                          "已更新桌宠展示样式"
+                        )
+                      }
+                    />
+                    使用交互气泡（附带「打开」「屏蔽」）
+                  </label>
+                  <div className="flex items-center gap-2 text-slate-400">
+                    <span>去重窗口:</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={300}
+                      value={osProxyConfig.dedupWindowSeconds}
+                      onChange={(e) =>
+                        persistOsProxyConfig({
+                          ...osProxyConfig,
+                          dedupWindowSeconds: Math.max(1, Number(e.target.value) || 15),
+                        })
+                      }
+                      className="w-16 px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-100 font-mono"
+                    />
+                    <span>秒</span>
+                  </div>
+                </div>
+
+                {/* Quick simulation bar */}
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/80">
+                  <span className="text-[11px] text-slate-400">一键模拟系统通知代理测试:</span>
+                  {[
+                    {
+                      label: "模拟 Termexo 完成通知",
+                      appId: "com.termexo.app",
+                      appName: "Termexo",
+                      title: "Agent 任务「发布打包」已完成",
+                      body: "全平台构建成功，点击桌宠气泡可直接切换回 Termexo",
+                    },
+                    {
+                      label: "模拟 Slack 新消息",
+                      appId: "com.tinyspeck.slackmacgap",
+                      appName: "Slack",
+                      title: "#dev-ops 新消息",
+                      body: "提醒：生产环境发布等待你审批确认",
+                    },
+                    {
+                      label: "模拟 Antigravity 429 告警",
+                      appId: "com.google.antigravity",
+                      appName: "Antigravity",
+                      title: "模型额度触发 429 限流",
+                      body: "建议稍候或切换备用账号继续执行",
+                    },
+                  ].map((demo) => (
+                    <button
+                      key={demo.label}
+                      onClick={async () => {
+                        if (!isTauriRuntime()) {
+                          flashToast("请在 Tauri 桌面端中点击测试");
+                          return;
+                        }
+                        const res = await api.triggerTestOsNotificationProxy({
+                          sourceAppId: demo.appId,
+                          sourceAppName: demo.appName,
+                          title: demo.title,
+                          body: demo.body,
+                        });
+                        if (res?.filteredReason) {
+                          flashToast(`已按当前规则拦截：${res.filteredReason}`);
+                        } else {
+                          flashToast(`已将「${demo.appName}」系统通知代理至桌宠 ✨`);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-[11px] text-cyan-200 flex items-center gap-1"
+                    >
+                      <Play className="w-2.5 h-2.5" /> {demo.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Filter & Privacy Rules */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-white">应用过滤模式</span>
+                    <div className="flex items-center gap-1 bg-slate-900 p-0.5 rounded-lg border border-slate-800 text-[11px]">
+                      <button
+                        onClick={() =>
+                          persistOsProxyConfig(
+                            { ...osProxyConfig, filterMode: "all_except_blocked" },
+                            "已切换为「代理全部应用（排除屏蔽名单）」"
+                          )
+                        }
+                        className={`px-2 py-1 rounded-md transition ${
+                          osProxyConfig.filterMode !== "only_allowed"
+                            ? "bg-cyan-500 text-slate-950 font-semibold"
+                            : "text-slate-400"
+                        }`}
+                      >
+                        全部代理（除屏蔽）
+                      </button>
+                      <button
+                        onClick={() =>
+                          persistOsProxyConfig(
+                            { ...osProxyConfig, filterMode: "only_allowed" },
+                            "已切换为「仅代理白名单应用」"
+                          )
+                        }
+                        className={`px-2 py-1 rounded-md transition ${
+                          osProxyConfig.filterMode === "only_allowed"
+                            ? "bg-cyan-500 text-slate-950 font-semibold"
+                            : "text-slate-400"
+                        }`}
+                      >
+                        仅代理白名单
+                      </button>
+                    </div>
+                  </div>
+
+                  {(() => {
+                    const isAllowMode = osProxyConfig.filterMode === "only_allowed";
+                    const list = isAllowMode
+                      ? osProxyConfig.allowedApps
+                      : osProxyConfig.blockedApps;
+                    return (
+                      <div className="space-y-2">
+                        <div className="flex gap-1.5">
+                          <input
+                            value={newFilterAppInput}
+                            onChange={(e) => setNewFilterAppInput(e.target.value)}
+                            placeholder={
+                              isAllowMode
+                                ? "输入允许代理的应用名或 Bundle ID，如 Termexo / Slack"
+                                : "输入要屏蔽的应用名或 Bundle ID，如 Calendar / 音乐"
+                            }
+                            className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                          />
+                          <button
+                            onClick={() => {
+                              const v = newFilterAppInput.trim();
+                              if (!v) return;
+                              if (list.some((x) => x.toLowerCase() === v.toLowerCase())) return;
+                              const next = isAllowMode
+                                ? { ...osProxyConfig, allowedApps: [...list, v] }
+                                : { ...osProxyConfig, blockedApps: [...list, v] };
+                              setNewFilterAppInput("");
+                              persistOsProxyConfig(next, `已添加到${isAllowMode ? "白名单" : "屏蔽名单"}`);
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-cyan-200 border border-slate-700"
+                          >
+                            添加
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {list.map((item) => (
+                            <span
+                              key={item}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-slate-900 border border-slate-700 text-slate-200"
+                            >
+                              {item}
+                              {!["com.yuliang.app", "YuLiang", "余粮"].includes(item) && (
+                                <button
+                                  onClick={() => {
+                                    const filtered = list.filter((x) => x !== item);
+                                    const next = isAllowMode
+                                      ? { ...osProxyConfig, allowedApps: filtered }
+                                      : { ...osProxyConfig, blockedApps: filtered };
+                                    persistOsProxyConfig(next);
+                                  }}
+                                  className="text-slate-500 hover:text-rose-300"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              )}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* Privacy keyword exclusion + discovered apps */}
+                <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-3">
+                  <div className="text-xs font-bold text-white">
+                    隐私敏感词排除（命中后不展示在桌面气泡）
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      value={newKeywordInput}
+                      onChange={(e) => setNewKeywordInput(e.target.value)}
+                      placeholder="例如：验证码、OTP、密码、银行卡"
+                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                    />
+                    <button
+                      onClick={() => {
+                        const kw = newKeywordInput.trim();
+                        if (!kw) return;
+                        if (osProxyConfig.keywordExclude.includes(kw)) return;
+                        setNewKeywordInput("");
+                        persistOsProxyConfig(
+                          {
+                            ...osProxyConfig,
+                            keywordExclude: [...osProxyConfig.keywordExclude, kw],
+                          },
+                          `已添加隐私排除词「${kw}」`
+                        );
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-emerald-200 border border-slate-700"
+                    >
+                      添加
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {osProxyConfig.keywordExclude.length === 0 ? (
+                      <span className="text-[11px] text-slate-500">
+                        未设置排除词（推荐添加「验证码」「OTP」避免投屏时暴露）
+                      </span>
+                    ) : (
+                      osProxyConfig.keywordExclude.map((kw) => (
+                        <span
+                          key={kw}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-emerald-500/15 border border-emerald-500/35 text-emerald-200"
+                        >
+                          {kw}
+                          <button
+                            onClick={() =>
+                              persistOsProxyConfig({
+                                ...osProxyConfig,
+                                keywordExclude: osProxyConfig.keywordExclude.filter(
+                                  (x) => x !== kw
+                                ),
+                              })
+                            }
+                            className="text-emerald-300/70 hover:text-rose-300"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      ))
+                    )}
+                  </div>
+
+                  {osProxyStatus && osProxyStatus.discoveredApps.length > 0 && (
+                    <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
+                      <div className="text-[11px] text-slate-400">
+                        已发现的通知来源应用（点击快速屏蔽/放行）:
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {osProxyStatus.discoveredApps.map((d) => {
+                          const isBlocked = osProxyConfig.blockedApps.some(
+                            (b) =>
+                              b.toLowerCase() === d.appId.toLowerCase() ||
+                              b.toLowerCase() === d.displayName.toLowerCase()
+                          );
+                          return (
+                            <button
+                              key={d.appId}
+                              onClick={() => {
+                                const nextBlocked = isBlocked
+                                  ? osProxyConfig.blockedApps.filter(
+                                      (b) =>
+                                        b.toLowerCase() !== d.appId.toLowerCase() &&
+                                        b.toLowerCase() !== d.displayName.toLowerCase()
+                                    )
+                                  : [...osProxyConfig.blockedApps, d.appId];
+                                persistOsProxyConfig(
+                                  { ...osProxyConfig, blockedApps: nextBlocked },
+                                  isBlocked
+                                    ? `已恢复代理「${d.displayName}」通知`
+                                    : `已屏蔽「${d.displayName}」系统通知`
+                                );
+                              }}
+                              className={`px-2 py-0.5 rounded-lg text-[11px] border flex items-center gap-1 transition ${
+                                isBlocked
+                                  ? "bg-rose-500/15 border-rose-500/40 text-rose-200 line-through"
+                                  : "bg-slate-900 border-slate-700 text-slate-200 hover:border-cyan-500/40"
+                              }`}
+                            >
+                              {isBlocked && <VolumeX className="w-2.5 h-2.5" />}
+                              {d.displayName} ({d.seenCount})
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Proxied System Notification History */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-white">
+                    最近托管的系统通知记录 ({proxiedHistory.length})
+                  </span>
+                  {proxiedHistory.length > 0 && (
+                    <button
+                      onClick={async () => {
+                        await api.clearProxiedOsNotifications();
+                        setProxiedHistory([]);
+                      }}
+                      className="text-xs text-slate-400 hover:text-slate-200"
+                    >
+                      清空记录
+                    </button>
+                  )}
+                </div>
+                {proxiedHistory.length === 0 ? (
+                  <div className="p-5 rounded-xl bg-slate-950/50 border border-slate-800 text-center text-xs text-slate-500">
+                    尚未收到其他应用的系统通知。当本机其他应用发出系统通知（或点击上方「一键模拟测试」）时，会自动代理到桌宠并显示在这里。
+                  </div>
+                ) : (
+                  <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                    {proxiedHistory.map((item) => (
+                      <div
+                        key={item.id}
+                        className="p-3 rounded-xl bg-slate-950/75 border border-slate-800 flex items-start justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-800 text-cyan-200">
+                              {item.sourceAppName}
+                            </span>
+                            <span className="text-xs font-semibold text-white">{item.title}</span>
+                            <span
+                              className={`text-[10px] px-1.5 py-0.5 rounded-full ${
+                                item.deliveredToPet
+                                  ? "bg-emerald-500/15 text-emerald-300"
+                                  : "bg-slate-800 text-slate-400"
+                              }`}
+                            >
+                              {item.deliveredToPet
+                                ? "已代理到桌宠"
+                                : `已过滤: ${item.filteredReason}`}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-300 mt-1 break-words">{item.body}</p>
+                        </div>
+                        <span className="text-[10px] text-slate-500 shrink-0 font-mono">
+                          {new Date(item.createdAt).toLocaleTimeString()}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {tab === "accounts" && (
             <div className="space-y-4">
               <div className="p-3.5 rounded-xl bg-slate-800/60 border border-slate-700/70 text-xs text-slate-300 leading-relaxed flex items-start justify-between gap-3">

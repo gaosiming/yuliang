@@ -527,10 +527,10 @@ export const App: React.FC = () => {
                   ? "border-violet-400/40 bg-violet-500/15 text-violet-200 hover:bg-violet-500/25"
                   : "border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200"
               }`}
-              title="自定义事件捕捉、本地大模型账号通知 (AGY/Claude/Codex) 与无打扰授权策略"
+              title="系统通知托管代理、自定义事件捕捉、本地大模型账号通知 (AGY/Claude/Codex) 与无打扰授权策略"
             >
               <Radar className="w-3.5 h-3.5" />
-              事件捕捉
+              通知代理 & 事件
               {pendingPairingCount > 0 && (
                 <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 text-[10px] font-bold">
                   {pendingPairingCount}

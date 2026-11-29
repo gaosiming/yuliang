@@ -14,10 +14,13 @@ import type {
   IssuedBridgeAppToken,
   Live2DModelInfo,
   LocalTrustInfo,
+  OsNotificationProxyConfig,
+  OsNotificationProxyStatus,
   PendingPairingRequest,
   PetBroadcastMessage,
   PetStatePayload,
   ProviderSpec,
+  ProxiedOsNotification,
   QuotaWindow,
   RespondBroadcastInput,
   ScanOptions,
@@ -107,6 +110,31 @@ export const api = {
       accountId: params.accountId ?? null,
       eventKind: params.eventKind ?? null,
       detail: params.detail ?? null,
+    }),
+  getOsNotificationProxyConfig: () =>
+    invoke<OsNotificationProxyConfig>("get_os_notification_proxy_config"),
+  saveOsNotificationProxyConfig: (config: OsNotificationProxyConfig) =>
+    invoke<OsNotificationProxyConfig>("save_os_notification_proxy_config", { config }),
+  getOsNotificationProxyStatus: () =>
+    invoke<OsNotificationProxyStatus>("get_os_notification_proxy_status"),
+  listProxiedOsNotifications: () =>
+    invoke<ProxiedOsNotification[]>("list_proxied_os_notifications"),
+  clearProxiedOsNotifications: () => invoke<void>("clear_proxied_os_notifications"),
+  openOsNotificationPermissionSettings: () =>
+    invoke<string>("open_os_notification_permission_settings_cmd"),
+  triggerTestOsNotificationProxy: (params: {
+    sourceAppId?: string | null;
+    sourceAppName?: string | null;
+    title?: string | null;
+    body?: string | null;
+    bypassFilter?: boolean;
+  }) =>
+    invoke<ProxiedOsNotification | null>("trigger_test_os_notification_proxy", {
+      sourceAppId: params.sourceAppId ?? null,
+      sourceAppName: params.sourceAppName ?? null,
+      title: params.title ?? null,
+      body: params.body ?? null,
+      bypassFilter: params.bypassFilter ?? false,
     }),
 };
 

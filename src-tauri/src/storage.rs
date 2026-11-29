@@ -14,6 +14,7 @@ use crate::models::{
     AccountRecord, AppSettings, CustomProbeConfig, HealthStatus, Live2DModelInfo, ProviderCategory,
     QuotaMode, ResetPolicy, SnapshotHistoryPoint, SyncMode,
 };
+use crate::os_notification_proxy::OsNotificationProxyConfig;
 
 const KEYRING_SERVICE: &str = "com.yuliang.app";
 
@@ -746,6 +747,49 @@ impl AppStorage {
         )
         .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn get_os_notification_proxy_config(&self) -> Result<OsNotificationProxyConfig, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let existing: Result<String, _> = conn.query_row(
+            "SELECT value_json FROM settings WHERE key = 'os_notification_proxy_config'",
+            [],
+            |r| r.get(0),
+        );
+        match existing {
+            Ok(raw) => serde_json::from_str(&raw).or_else(|_| Ok(OsNotificationProxyConfig::default())),
+            Err(_) => Ok(OsNotificationProxyConfig::default()),
+        }
+    }
+
+    pub fn save_os_notification_proxy_config(
+        &self,
+        config: &OsNotificationProxyConfig,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let json = serde_json::to_string(config).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO settings (key, value_json) VALUES ('os_notification_proxy_config', ?1)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            params![json],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn block_os_notification_app(&self, app_identifier: &str) -> Result<OsNotificationProxyConfig, String> {
+        let mut cfg = self.get_os_notification_proxy_config()?;
+        let clean = app_identifier.trim().to_string();
+        if !clean.is_empty()
+            && !cfg
+                .blocked_apps
+                .iter()
+                .any(|b| b.eq_ignore_ascii_case(&clean))
+        {
+            cfg.blocked_apps.push(clean);
+            self.save_os_notification_proxy_config(&cfg)?;
+        }
+        Ok(cfg)
     }
 }
 

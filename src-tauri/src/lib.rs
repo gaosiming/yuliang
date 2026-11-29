@@ -4,6 +4,7 @@ mod broadcast;
 mod event_capture;
 mod live2d;
 mod models;
+mod os_notification_proxy;
 mod providers;
 mod registry;
 mod scanners;
@@ -43,6 +44,11 @@ use crate::models::{
     ProviderCategory, ProviderSpec, QuotaMode, ResetPolicy, ScanOptions, ScanReport,
     SnapshotHistoryPoint, SyncMode,
 };
+use crate::os_notification_proxy::{
+    open_os_notification_permission_settings, spawn_os_notification_proxy_listener,
+    OsNotificationProxyConfig, OsNotificationProxyEngine, OsNotificationProxyStatus,
+    ProxiedOsNotification, RawOsNotification,
+};
 use crate::providers::{
     advance_periodic_reset_if_due, compute_next_reset_time, recompute_pct_and_health,
     refresh_account_quota,
@@ -57,6 +63,7 @@ pub struct AppState {
     pub bridge_hub: EmbedBridgeHub,
     pub broadcast_broker: BroadcastBroker,
     pub event_capture: EventCaptureEngine,
+    pub os_notification_proxy: OsNotificationProxyEngine,
     pub pet_bubble_extra_height: Arc<AtomicUsize>,
     pub tray_carousel_index: Arc<AtomicUsize>,
     pub tray_carousel_paused: Arc<AtomicBool>,
@@ -1067,7 +1074,24 @@ async fn respond_pet_broadcast(
         if let Some(aid) = input.action_id.as_deref() {
             if let Some(opt) = msg.options.iter().find(|o| o.id == aid) {
                 action_label = Some(opt.label.clone());
-                if let Some(na) = &opt.next_action {
+                if msg.app_id == "yuliang_os_proxy" && aid == "mute_source_app" {
+                    let source_to_mute = msg
+                        .metadata
+                        .as_ref()
+                        .and_then(|m| {
+                            m.get("sourceAppId")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.trim().is_empty())
+                                .or_else(|| m.get("sourceAppName").and_then(|v| v.as_str()))
+                        })
+                        .map(|s| s.to_string());
+                    if let Some(src) = source_to_mute {
+                        if let Ok(updated_cfg) = state.storage.block_os_notification_app(&src) {
+                            let _ = app.emit("os-proxy://config-updated", &updated_cfg);
+                            next_action_executed = Some(format!("muted_app:{src}"));
+                        }
+                    }
+                } else if let Some(na) = &opt.next_action {
                     next_action_executed = Some(execute_safe_next_action(&app, na));
                 }
             }
@@ -1298,6 +1322,88 @@ fn trigger_test_capture_event(
         &state.bridge_hub,
         &rule,
         &signal,
+    ))
+}
+
+#[tauri::command]
+fn get_os_notification_proxy_config(
+    state: State<'_, AppState>,
+) -> Result<OsNotificationProxyConfig, String> {
+    state.storage.get_os_notification_proxy_config()
+}
+
+#[tauri::command]
+fn save_os_notification_proxy_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: OsNotificationProxyConfig,
+) -> Result<OsNotificationProxyConfig, String> {
+    state.storage.save_os_notification_proxy_config(&config)?;
+    let _ = app.emit("os-proxy://config-updated", &config);
+    Ok(config)
+}
+
+#[tauri::command]
+fn get_os_notification_proxy_status(
+    state: State<'_, AppState>,
+) -> Result<OsNotificationProxyStatus, String> {
+    let config = state.storage.get_os_notification_proxy_config()?;
+    Ok(state.os_notification_proxy.get_status(&config))
+}
+
+#[tauri::command]
+fn list_proxied_os_notifications(state: State<'_, AppState>) -> Vec<ProxiedOsNotification> {
+    state.os_notification_proxy.list_history()
+}
+
+#[tauri::command]
+fn clear_proxied_os_notifications(state: State<'_, AppState>) {
+    state.os_notification_proxy.clear_history();
+}
+
+#[tauri::command]
+fn open_os_notification_permission_settings_cmd() -> Result<String, String> {
+    open_os_notification_permission_settings()
+}
+
+#[tauri::command]
+fn trigger_test_os_notification_proxy(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    source_app_id: Option<String>,
+    source_app_name: Option<String>,
+    title: Option<String>,
+    body: Option<String>,
+    bypass_filter: Option<bool>,
+) -> Result<Option<ProxiedOsNotification>, String> {
+    let settings = state.storage.get_settings().unwrap_or_default();
+    let config = state.storage.get_os_notification_proxy_config()?;
+    let raw = RawOsNotification {
+        source_app_id: source_app_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "com.termexo.app".to_string()),
+        source_app_name: source_app_name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Termexo".to_string()),
+        title: title
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "系统通知托管代理测试 · 任务已完成".to_string()),
+        body: body
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                "来自其他应用的系统通知已自动代理到余粮桌宠，点击气泡可直接切换回原应用或一键屏蔽该应用。"
+                    .to_string()
+            }),
+        activate_target: None,
+    };
+    Ok(state.os_notification_proxy.handle_raw_notification(
+        &app,
+        &state.broadcast_broker,
+        &state.bridge_hub,
+        &settings,
+        &config,
+        raw,
+        bypass_filter.unwrap_or(false),
     ))
 }
 
@@ -2013,6 +2119,7 @@ pub fn run() {
             let bridge_hub = EmbedBridgeHub::new();
             let broadcast_broker = BroadcastBroker::new();
             let event_capture = EventCaptureEngine::new();
+            let os_notification_proxy = OsNotificationProxyEngine::new();
             let pet_bubble_extra_height = Arc::new(AtomicUsize::new(0));
 
             if let Ok(secret) = storage.get_or_init_local_trust_secret() {
@@ -2044,11 +2151,21 @@ pub fn run() {
                 bridge_hub: bridge_hub.clone(),
                 broadcast_broker: broadcast_broker.clone(),
                 event_capture: event_capture.clone(),
+                os_notification_proxy: os_notification_proxy.clone(),
                 pet_bubble_extra_height,
                 tray_carousel_index: tray_carousel_index.clone(),
                 tray_carousel_paused: tray_carousel_paused.clone(),
                 tray_carousel_notify: tray_carousel_notify.clone(),
             });
+
+            // Cross-platform OS system notification proxy listener (macOS db2 / Windows wpndatabase / Linux D-Bus)
+            spawn_os_notification_proxy_listener(
+                app.handle().clone(),
+                storage.clone(),
+                os_notification_proxy.clone(),
+                broadcast_broker.clone(),
+                bridge_hub.clone(),
+            );
 
             // Background lightweight local event capture watcher (tails newly appended AGY / Claude Code / Codex / custom logs)
             let cap_handle = app.handle().clone();
@@ -2317,6 +2434,13 @@ pub fn run() {
             list_captured_events,
             clear_captured_events,
             trigger_test_capture_event,
+            get_os_notification_proxy_config,
+            save_os_notification_proxy_config,
+            get_os_notification_proxy_status,
+            list_proxied_os_notifications,
+            clear_proxied_os_notifications,
+            open_os_notification_permission_settings_cmd,
+            trigger_test_os_notification_proxy,
         ])
         .run(tauri::generate_context!())
         .expect("error while running YuLiang");

@@ -476,4 +476,49 @@ export interface WatchedAccountSource {
   watchSummary: string;
 }
 
+export interface OsNotificationProxyConfig {
+  enabled: boolean;
+  filterMode: "all_except_blocked" | "only_allowed" | string;
+  blockedApps: string[];
+  allowedApps: string[];
+  keywordExclude: string[];
+  dedupWindowSeconds: number;
+  clickToActivateSource: boolean;
+  interactiveBubble: boolean;
+  ttlSeconds: number;
+}
+
+export interface ProxiedOsNotification {
+  id: string;
+  sourceAppId: string;
+  sourceAppName: string;
+  title: string;
+  body: string;
+  mood: PetMood;
+  petAction: string;
+  activateTarget: string | null;
+  deliveredToPet: boolean;
+  filteredReason: string | null;
+  createdAt: string;
+}
+
+export interface DiscoveredNotifyApp {
+  appId: string;
+  displayName: string;
+  seenCount: number;
+  lastSeenAt: string;
+}
+
+export interface OsNotificationProxyStatus {
+  platform: "macos" | "windows" | "linux" | string;
+  backend: string;
+  state: "active" | "paused" | "needs_permission" | "unavailable" | string;
+  detail: string;
+  permissionHint: string | null;
+  canOpenPermissionSettings: boolean;
+  proxiedCount: number;
+  discoveredApps: DiscoveredNotifyApp[];
+}
+
+
 
