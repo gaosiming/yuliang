@@ -496,28 +496,30 @@ fn resolve_pet_icon_bytes(storage: &AppStorage) -> (Vec<u8>, Vec<u8>) {
     }
 }
 
-/// Dynamically updates the running app's icon across macOS Dock, top menu bar / system tray,
-/// and Windows/Linux taskbar window icons to match the active desktop pet character.
+/// Dynamically updates the running app's icon across ALL desktop platforms
+/// (macOS Dock + menu bar, Windows Taskbar + Alt+Tab + titlebar + tray, Linux panel + tray)
+/// to match the active desktop pet character.
 fn sync_app_icon_for_pet(app: &AppHandle, storage: &AppStorage) {
     let (dock_bytes, tray_bytes) = resolve_pet_icon_bytes(storage);
 
-    // 1. Update top menu bar / system tray icon
+    // 1. Update system tray / macOS top menu bar / Windows notification area icon
     if let Some(tray) = app.tray_by_id("main-tray") {
         if let Ok(tray_img) = tauri::image::Image::from_bytes(&tray_bytes) {
             let _ = tray.set_icon(Some(tray_img));
         }
     }
 
-    // 2. Update main window icon (Windows taskbar & Linux window/panel icon)
-    if let Some(main_win) = app.get_webview_window("main") {
-        if let Ok(win_img) = tauri::image::Image::from_bytes(&dock_bytes) {
-            let _ = main_win.set_icon(win_img);
+    // 2. Update all open window icons (Linux dock/panel/window + Windows titlebar ICON_SMALL)
+    if let Ok(win_img) = tauri::image::Image::from_bytes(&dock_bytes) {
+        for win in app.webview_windows().values() {
+            let _ = win.set_icon(win_img.clone());
         }
     }
 
     // 3. Update macOS Dock application icon live on the AppKit main thread
     #[cfg(target_os = "macos")]
     {
+        let dock_bytes_mac = dock_bytes.clone();
         let _ = app.run_on_main_thread(move || {
             use objc2::{AllocAnyThread, MainThreadMarker};
             use objc2_app_kit::{NSApplication, NSImage};
@@ -525,9 +527,90 @@ fn sync_app_icon_for_pet(app: &AppHandle, storage: &AppStorage) {
 
             let mtm = unsafe { MainThreadMarker::new_unchecked() };
             let ns_app = NSApplication::sharedApplication(mtm);
-            let data = NSData::with_bytes(&dock_bytes);
+            let data = NSData::with_bytes(&dock_bytes_mac);
             if let Some(app_icon) = NSImage::initWithData(NSImage::alloc(), &data) {
                 unsafe { ns_app.setApplicationIconImage(Some(&app_icon)) };
+            }
+        });
+    }
+
+    // 4. Update Windows Taskbar, Alt+Tab & Titlebar icons (WM_SETICON ICON_BIG + ICON_SMALL)
+    //    because Tauri's `window.set_icon()` only sets ICON_SMALL on Windows.
+    #[cfg(target_os = "windows")]
+    {
+        let app_win = app.clone();
+        let big_bytes = dock_bytes.clone();
+        let small_bytes = tray_bytes.clone();
+        let _ = app.run_on_main_thread(move || {
+            use std::sync::Mutex;
+            use windows::Win32::Foundation::{LPARAM, WPARAM};
+            use windows::Win32::UI::WindowsAndMessaging::{
+                CreateIcon, DestroyIcon, SendMessageW, HICON, ICON_BIG, ICON_SMALL, WM_SETICON,
+            };
+
+            static ACTIVE_WIN_HICONS: Mutex<(isize, isize)> = Mutex::new((0, 0));
+
+            fn create_hicon_from_png(bytes: &[u8]) -> Option<HICON> {
+                let decoded = tauri::image::Image::from_bytes(bytes).ok()?;
+                let width = decoded.width() as i32;
+                let height = decoded.height() as i32;
+                let mut bgra = decoded.rgba().to_vec();
+                let pixel_count = bgra.len() / 4;
+                let mut and_mask = Vec::with_capacity(pixel_count);
+                for chunk in bgra.chunks_exact_mut(4) {
+                    chunk.swap(0, 2); // RGBA -> BGRA
+                    and_mask.push(chunk[3].wrapping_sub(u8::MAX)); // inverted alpha mask
+                }
+                unsafe {
+                    CreateIcon(
+                        None,
+                        width,
+                        height,
+                        1,
+                        32,
+                        and_mask.as_ptr(),
+                        bgra.as_ptr(),
+                    )
+                }
+                .ok()
+            }
+
+            if let Some(new_big) = create_hicon_from_png(&big_bytes) {
+                let new_small = create_hicon_from_png(&small_bytes);
+                let small_handle = new_small.unwrap_or(new_big);
+
+                for win in app_win.webview_windows().values() {
+                    if let Ok(hwnd) = win.hwnd() {
+                        unsafe {
+                            SendMessageW(
+                                hwnd,
+                                WM_SETICON,
+                                Some(WPARAM(ICON_BIG as usize)),
+                                Some(LPARAM(new_big.0 as isize)),
+                            );
+                            SendMessageW(
+                                hwnd,
+                                WM_SETICON,
+                                Some(WPARAM(ICON_SMALL as usize)),
+                                Some(LPARAM(small_handle.0 as isize)),
+                            );
+                        }
+                    }
+                }
+
+                if let Ok(mut guard) = ACTIVE_WIN_HICONS.lock() {
+                    let (prev_big, prev_small) = *guard;
+                    *guard = (
+                        new_big.0 as isize,
+                        new_small.map(|h| h.0 as isize).unwrap_or(0),
+                    );
+                    if prev_big != 0 {
+                        let _ = unsafe { DestroyIcon(HICON(prev_big as _)) };
+                    }
+                    if prev_small != 0 && prev_small != prev_big {
+                        let _ = unsafe { DestroyIcon(HICON(prev_small as _)) };
+                    }
+                }
             }
         });
     }
@@ -1746,6 +1829,7 @@ pub fn run() {
             }
 
             setup_tray(app, &storage)?;
+            sync_app_icon_for_pet(app.handle(), &storage);
 
             let bridge_hub = EmbedBridgeHub::new();
             let broadcast_broker = BroadcastBroker::new();
