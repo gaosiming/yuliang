@@ -13,6 +13,9 @@ import {
   resolveDualQuotaWindows,
 } from "../api";
 import { CompactDualWindowPills } from "../components/QuotaDualWindowPanel";
+import type { PetDebugPreviewPayload } from "../components/PetDebugStudio";
+import { BUILTIN_STARFLEET_ID, resolveBuiltInMascotId } from "../components/petMotion";
+import { StarfleetMascot } from "../components/StarfleetMascot";
 import { YuLiangMascot } from "../components/YuLiangMascot";
 import type {
   AccountRecord,
@@ -77,6 +80,7 @@ export const PetApp: React.FC = () => {
   const [accounts, setAccounts] = useState<AccountRecord[]>([]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [activeAlert, setActiveAlert] = useState<PetAlertEvent | null>(null);
+  const [debugPreview, setDebugPreview] = useState<PetDebugPreviewPayload | null>(null);
   const [tickerHovered, setTickerHovered] = useState(false);
   const [carouselPaused, setCarouselPaused] = useState(false);
   const [carouselIndex, setCarouselIndex] = useState(0);
@@ -86,6 +90,7 @@ export const PetApp: React.FC = () => {
   const [live2dLoaded, setLive2dLoaded] = useState(false);
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const alertTimerRef = useRef<number | null>(null);
+  const dragOriginRef = useRef<{ x: number; y: number } | null>(null);
 
   const loadPetAndModel = async () => {
     if (!isTauriRuntime()) return;
@@ -100,9 +105,11 @@ export const PetApp: React.FC = () => {
       setPetState(state);
       setAccounts(accs);
       setSettings(cfg);
-      const found = state.activeModelId
-        ? models.find((m) => m.id === state.activeModelId) || null
-        : null;
+      const selectedId = cfg.activeLive2dModelId ?? state.activeModelId;
+      const found =
+        selectedId && selectedId !== BUILTIN_STARFLEET_ID
+          ? models.find((m) => m.id === selectedId) || null
+          : null;
       setActiveModel(found);
       setActivePack(pack);
     } catch {
@@ -145,6 +152,13 @@ export const PetApp: React.FC = () => {
       }),
       listen<string | null>("pet://model-selected", () => {
         loadPetAndModel();
+      }),
+      listen<PetDebugPreviewPayload>("pet://debug-preview", (e) => {
+        if (e.payload?.clear) {
+          setDebugPreview(null);
+        } else {
+          setDebugPreview(e.payload);
+        }
       }),
     ];
 
@@ -271,7 +285,7 @@ export const PetApp: React.FC = () => {
     }
   };
 
-  const handleStartDrag = async (e: React.MouseEvent) => {
+  const handleStartDragImmediate = async (e: React.MouseEvent) => {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement | null)?.closest("button")) return;
     if (isTauriRuntime()) {
@@ -281,6 +295,33 @@ export const PetApp: React.FC = () => {
         // ignore drag cancel
       }
     }
+  };
+
+  // On the mascot character itself, delay OS window drag until pointer moves >= 5px
+  // so quick left-clicks trigger playful Live2D actions (poke / wave / scan / boost / spin)
+  const handleCharacterMouseDown = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    dragOriginRef.current = { x: e.clientX, y: e.clientY };
+  };
+
+  const handleCharacterMouseMove = async (e: React.MouseEvent) => {
+    if (!dragOriginRef.current || (e.buttons & 1) === 0) return;
+    const dx = Math.abs(e.clientX - dragOriginRef.current.x);
+    const dy = Math.abs(e.clientY - dragOriginRef.current.y);
+    if (dx >= 5 || dy >= 5) {
+      dragOriginRef.current = null;
+      if (isTauriRuntime()) {
+        try {
+          await getCurrentWindow().startDragging();
+        } catch {
+          // ignore drag cancel
+        }
+      }
+    }
+  };
+
+  const handleCharacterMouseUp = () => {
+    dragOriginRef.current = null;
   };
 
   const handleOpenDashboard = () => {
@@ -304,7 +345,16 @@ export const PetApp: React.FC = () => {
     }
   };
 
-  const effectiveMood: PetMood = activeAlert?.mood || petState.mood;
+  const effectiveMood: PetMood = debugPreview?.mood || activeAlert?.mood || petState.mood;
+  const effectiveBuiltInMascot =
+    debugPreview?.mascot ||
+    resolveBuiltInMascotId(settings?.activeLive2dModelId ?? petState.activeModelId);
+  const debugAction = debugPreview
+    ? debugPreview.action === "idle" && !debugPreview.lockAction
+      ? null
+      : debugPreview.action
+    : null;
+  const debugSpeedScale = debugPreview?.speedScale ?? 1;
   const showCarouselArea = carouselEnabled || !characterVisible;
 
   return (
@@ -318,32 +368,51 @@ export const PetApp: React.FC = () => {
       {characterVisible && (
         <div
           onMouseEnter={handleMouseEnterInteractive}
-          onMouseDown={handleStartDrag}
+          onMouseDown={handleCharacterMouseDown}
+          onMouseMove={handleCharacterMouseMove}
+          onMouseUp={handleCharacterMouseUp}
           onDoubleClick={handleOpenDashboard}
           onWheel={handleTickerWheel}
           onContextMenu={handleContextMenu}
           className={`relative w-[204px] h-[184px] flex items-center justify-center overflow-visible cursor-grab active:cursor-grabbing shrink-0 ${
             showCarouselArea ? "-mb-3" : ""
           }`}
-          title="左键拖拽 · 双击打开总览 · 滚轮切换额度 · 右键打开菜单"
+          title="单击互动 · 拖拽移动 · 双击打开总览 · 滚轮切换额度 · 右键打开菜单"
         >
           {/* Custom Live2D PixiJS Host */}
           <div
             ref={canvasHostRef}
             className={`absolute inset-0 flex items-center justify-center ${
-              live2dLoaded ? "opacity-100" : "opacity-0 pointer-events-none"
+              live2dLoaded && !debugPreview ? "opacity-100" : "opacity-0 pointer-events-none"
             }`}
           />
 
           {/* Custom Generated Asset Pet Pack Renderer */}
-          {!live2dLoaded && activePack && (
+          {!live2dLoaded && activePack && !debugPreview && (
             <CustomPackRenderer pack={activePack} mood={effectiveMood} />
           )}
 
-          {/* Built-in Interactive Mascot LiangBao (粮宝 · 囤 Token 小仓鼠) */}
-          {!live2dLoaded && !activePack && (
-            <YuLiangMascot mood={effectiveMood} sizeClass="w-[196px] h-[184px]" />
-          )}
+          {/* Built-in Interactive Mascot: Starfleet Nova-7 OR LiangBao */}
+          {((!live2dLoaded && !activePack) || Boolean(debugPreview)) &&
+            (effectiveBuiltInMascot === "starfleet" ? (
+              <StarfleetMascot
+                mood={effectiveMood}
+                sizeClass="w-[196px] h-[184px]"
+                interactive
+                autoIdleActions={!debugPreview?.lockAction}
+                action={debugAction}
+                speedScale={debugSpeedScale}
+              />
+            ) : (
+              <YuLiangMascot
+                mood={effectiveMood}
+                sizeClass="w-[196px] h-[184px]"
+                interactive
+                autoIdleActions={!debugPreview?.lockAction}
+                action={debugAction}
+                speedScale={debugSpeedScale}
+              />
+            ))}
         </div>
       )}
 
@@ -355,7 +424,7 @@ export const PetApp: React.FC = () => {
             handleMouseEnterInteractive();
           }}
           onMouseLeave={() => setTickerHovered(false)}
-          onMouseDown={handleStartDrag}
+          onMouseDown={handleStartDragImmediate}
           onWheel={handleTickerWheel}
           onContextMenu={handleContextMenu}
           onDoubleClick={handleOpenDashboard}
@@ -512,7 +581,7 @@ export const PetApp: React.FC = () => {
         </div>
       ) : showCarouselArea && (!characterVisible || (carouselMode === "custom" && accounts.length > 0)) ? (
         <div
-          onMouseDown={handleStartDrag}
+          onMouseDown={handleStartDragImmediate}
           onDoubleClick={handleOpenDashboard}
           onContextMenu={handleContextMenu}
           className="relative z-10 w-[260px] rounded-2xl bg-gradient-to-b from-[#131C31] to-[#080D1A] border border-slate-300/35 shadow-[0_6px_14px_rgba(0,0,0,0.72),0_0_0_1.5px_rgba(2,6,23,0.96),inset_0_1px_0_rgba(255,255,255,0.18)] px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-slate-100 pointer-events-auto cursor-grab active:cursor-grabbing"

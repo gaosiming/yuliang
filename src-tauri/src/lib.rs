@@ -525,6 +525,20 @@ fn show_pet_context_menu(app: AppHandle, state: State<'_, AppState>) -> Result<(
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
+    let is_starfleet = settings.active_live2d_model_id.as_deref() == Some("builtin:starfleet");
+    let switch_builtin_label = if is_starfleet {
+        "切换桌宠形象 → 粮宝小仓鼠"
+    } else {
+        "切换桌宠形象 → 星巡机甲 Nova-7"
+    };
+    let switch_builtin = MenuItem::with_id(
+        &app,
+        "pet_switch_builtin",
+        switch_builtin_label,
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
     let toggle_carousel = CheckMenuItem::with_id(
         &app,
         "pet_toggle_carousel",
@@ -581,6 +595,7 @@ fn show_pet_context_menu(app: AppHandle, state: State<'_, AppState>) -> Result<(
             &refresh_now,
             &sep1,
             &toggle_character,
+            &switch_builtin,
             &toggle_carousel,
             &next_carousel,
             &config_carousel,
@@ -668,6 +683,7 @@ fn select_live2d_model(
     let mut settings = state.storage.get_settings()?;
     settings.active_live2d_model_id = model_id.clone();
     state.storage.save_settings(&settings)?;
+    let _ = app.emit("settings://updated", &settings);
     let _ = app.emit("pet://model-selected", model_id);
     Ok(())
 }
@@ -1529,6 +1545,24 @@ pub fn run() {
                         let _ = state.storage.save_settings(&s);
                         apply_pet_window_geometry(app, &s);
                         let _ = app.emit("settings://updated", &s);
+                        state.bridge_hub.publish("settings-updated", &s);
+                    }
+                }
+            }
+            "pet_switch_builtin" => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    if let Ok(mut s) = state.storage.get_settings() {
+                        s.active_live2d_model_id =
+                            if s.active_live2d_model_id.as_deref() == Some("builtin:starfleet") {
+                                None
+                            } else {
+                                Some("builtin:starfleet".to_string())
+                            };
+                        s.pet_character_visible = true;
+                        let _ = state.storage.save_settings(&s);
+                        apply_pet_window_geometry(app, &s);
+                        let _ = app.emit("settings://updated", &s);
+                        let _ = app.emit("pet://model-selected", s.active_live2d_model_id.clone());
                         state.bridge_hub.publish("settings-updated", &s);
                     }
                 }

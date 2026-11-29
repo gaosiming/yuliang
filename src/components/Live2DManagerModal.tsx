@@ -19,6 +19,8 @@ import {
   X,
 } from "lucide-react";
 import { api, formatAccountCompactMetric, formatWindowValue, isTauriRuntime } from "../api";
+import { BUILTIN_STARFLEET_ID } from "./petMotion";
+import { StarfleetMascot } from "./StarfleetMascot";
 import { YuLiangMascot } from "./YuLiangMascot";
 import type {
   AccountRecord,
@@ -476,14 +478,16 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
                           mood={previewMood}
                           sizeClass="w-14 h-14"
                           showAura={false}
+                          interactive={false}
+                          autoIdleActions={false}
                         />
                       </div>
                       <div className="min-w-0 space-y-1.5">
                         <div className="font-medium text-slate-100 flex items-center gap-2 flex-wrap">
-                          <span>内置默认 2D 形象 — 粮宝 (LiangBao · 囤 Token 小仓鼠)</span>
+                          <span>内置 2D 形象 — 粮宝 (LiangBao · 囤 Token 小仓鼠)</span>
                         </div>
                         <div className="text-xs text-slate-400">
-                          头顶发光 AI 稻穗 + 怀抱「粮」字小饭碗：余粮充裕满碗金光，余额偏低剩半碗，断粮倒扣空碗！
+                          独立抖耳 + 弹性 AI 稻穗 + 鼠标视线追踪 + 点击互动（挥手 / 炫饭 / 扫描 / 转圈），余粮满碗金光、断粮倒扣空碗！
                         </div>
                         <div
                           className="flex items-center gap-1 flex-wrap pt-0.5"
@@ -516,6 +520,71 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
                     </div>
                     {localSettings.activeLive2dModelId === null && (
                       <span className="px-2 py-0.5 rounded-full text-[11px] bg-amber-500/20 text-amber-300 shrink-0">
+                        使用中
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Built-in Sci-Fi Starfleet Mecha Mascot — Nova-7 */}
+                  <div
+                    onClick={() => handleSelectModel(BUILTIN_STARFLEET_ID)}
+                    className={`flex items-center justify-between gap-4 p-3.5 rounded-xl border cursor-pointer transition ${
+                      localSettings.activeLive2dModelId === BUILTIN_STARFLEET_ID
+                        ? "border-cyan-400/70 bg-cyan-500/10"
+                        : "border-slate-800 bg-slate-950/60 hover:border-slate-700"
+                    }`}
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-16 h-16 rounded-xl bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950 border border-cyan-500/30 flex items-center justify-center shrink-0 overflow-hidden">
+                        <StarfleetMascot
+                          mood={previewMood}
+                          sizeClass="w-14 h-14"
+                          showAura={false}
+                          interactive={false}
+                          autoIdleActions={false}
+                        />
+                      </div>
+                      <div className="min-w-0 space-y-1.5">
+                        <div className="font-medium text-slate-100 flex items-center gap-2 flex-wrap">
+                          <span>内置星际科技形象 — 星巡机甲 (Nova-7 · 星际战队守护者)</span>
+                          <span className="px-1.5 py-0.5 rounded text-[10px] bg-cyan-500/20 text-cyan-300 border border-cyan-400/30">
+                            高动态多关节
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-400">
+                          360° 全息轨道 HUD 环 + 展开式星战机翼 + 双离子推进尾焰 + 曲面 OLED 视线追踪目镜，支持敬礼、雷达扫描、跃迁加速与六边形护盾！
+                        </div>
+                        <div
+                          className="flex items-center gap-1 flex-wrap pt-0.5"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {(
+                            [
+                              ["happy", "巡航充能"],
+                              ["sleepy", "低能警戒"],
+                              ["alert", "全息护盾"],
+                              ["celebrate", "跃迁狂欢"],
+                              ["offline", "休眠待机"],
+                            ] as const
+                          ).map(([m, label]) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => setPreviewMood(m)}
+                              className={`px-2 py-0.5 rounded-md text-[10px] transition ${
+                                previewMood === m
+                                  ? "bg-cyan-500/25 text-cyan-200 border border-cyan-400/50"
+                                  : "bg-slate-800/80 text-slate-400 hover:text-slate-200"
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                    {localSettings.activeLive2dModelId === BUILTIN_STARFLEET_ID && (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] bg-cyan-500/20 text-cyan-300 shrink-0">
                         使用中
                       </span>
                     )}

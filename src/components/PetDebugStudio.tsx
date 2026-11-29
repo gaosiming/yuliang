@@ -1,0 +1,663 @@
+import React, { useEffect, useState } from "react";
+import { emit } from "@tauri-apps/api/event";
+import {
+  Check,
+  Eye,
+  FlaskConical,
+  Gauge,
+  Layers,
+  Lock,
+  Play,
+  Radio,
+  RotateCcw,
+  Sparkles,
+  Unlock,
+  X,
+} from "lucide-react";
+import { api, isTauriRuntime } from "../api";
+import {
+  BUILTIN_STARFLEET_ID,
+  PET_ACTIONS,
+  PET_MOODS,
+  resolveBuiltInMascotId,
+  type BuiltInMascotId,
+  type PetActionId,
+} from "./petMotion";
+import { StarfleetMascot } from "./StarfleetMascot";
+import { YuLiangMascot } from "./YuLiangMascot";
+import type { PetMood } from "../types";
+
+export interface PetDebugPreviewPayload {
+  mascot: BuiltInMascotId;
+  mood: PetMood;
+  action: PetActionId;
+  lockAction: boolean;
+  speedScale: number;
+  clear?: boolean;
+}
+
+interface PetDebugStudioProps {
+  standalone?: boolean;
+  initialMascot?: BuiltInMascotId;
+  onClose?: () => void;
+  onAppliedModelId?: (modelId: string | null) => void;
+}
+
+type BackdropMode = "ide_dark" | "web_light" | "checker" | "space";
+
+const BACKDROP_MODES: Array<{ id: BackdropMode; label: string }> = [
+  { id: "ide_dark", label: "深色 IDE 代码墙" },
+  { id: "web_light", label: "白色文档网页墙" },
+  { id: "checker", label: "透明棋盘格" },
+  { id: "space", label: "深空星舰底" },
+];
+
+export const PetDebugStudio: React.FC<PetDebugStudioProps> = ({
+  standalone = false,
+  initialMascot = "starfleet",
+  onClose,
+  onAppliedModelId,
+}) => {
+  const [mascot, setMascot] = useState<BuiltInMascotId>(initialMascot);
+  const [mood, setMood] = useState<PetMood>("happy");
+  const [action, setAction] = useState<PetActionId>("idle");
+  const [lockAction, setLockAction] = useState(false);
+  const [autoIdleActions, setAutoIdleActions] = useState(true);
+  const [showAura, setShowAura] = useState(true);
+  const [showMockTicker, setShowMockTicker] = useState(true);
+  const [animated, setAnimated] = useState(true);
+  const [speedScale, setSpeedScale] = useState(1.0);
+  const [backdrop, setBackdrop] = useState<BackdropMode>("ide_dark");
+  const [manualLook, setManualLook] = useState(false);
+  const [lookX, setLookX] = useState(0);
+  const [lookY, setLookY] = useState(0);
+  const [liveSync, setLiveSync] = useState(false);
+  const [lastTriggered, setLastTriggered] = useState<PetActionId>("idle");
+  const [appliedToast, setAppliedToast] = useState<string | null>(null);
+
+  const pushToLivePet = async (payload: PetDebugPreviewPayload) => {
+    if (!isTauriRuntime()) return;
+    try {
+      await emit("pet://debug-preview", payload);
+    } catch {
+      // ignore if pet window is closed
+    }
+  };
+
+  useEffect(() => {
+    if (!liveSync) return;
+    pushToLivePet({ mascot, mood, action, lockAction, speedScale });
+  }, [liveSync, mascot, mood, action, lockAction, speedScale]);
+
+  // Clear live debug override when unmounting if liveSync was active
+  useEffect(() => {
+    return () => {
+      if (liveSync && isTauriRuntime()) {
+        emit("pet://debug-preview", {
+          mascot,
+          mood: "happy",
+          action: "idle",
+          lockAction: false,
+          speedScale: 1,
+          clear: true,
+        }).catch(() => {});
+      }
+    };
+  }, [liveSync, mascot]);
+
+  const handleSelectAction = (nextAction: PetActionId) => {
+    setAction(nextAction);
+    setLastTriggered(nextAction);
+    if (isTauriRuntime() && liveSync) {
+      pushToLivePet({ mascot, mood, action: nextAction, lockAction, speedScale });
+    }
+    if (!lockAction && nextAction !== "idle") {
+      const meta = PET_ACTIONS.find((a) => a.id === nextAction);
+      const ms = Math.round((meta?.durationMs ?? 2000) / Math.max(0.4, speedScale));
+      window.setTimeout(() => {
+        setAction((cur) => (cur === nextAction ? "idle" : cur));
+      }, ms);
+    }
+  };
+
+  const handleApplyToRealPet = async () => {
+    const modelId = mascot === "starfleet" ? BUILTIN_STARFLEET_ID : null;
+    if (isTauriRuntime()) {
+      await api.selectLive2dModel(modelId);
+    }
+    onAppliedModelId?.(modelId);
+    setAppliedToast(mascot === "starfleet" ? "已切换桌面桌宠为「星巡机甲 Nova-7」" : "已切换桌面桌宠为「粮宝」");
+    window.setTimeout(() => setAppliedToast(null), 2400);
+  };
+
+  const handleReset = () => {
+    setMood("happy");
+    setAction("idle");
+    setLockAction(false);
+    setSpeedScale(1);
+    setManualLook(false);
+    setLookX(0);
+    setLookY(0);
+    setAnimated(true);
+    setShowAura(true);
+    if (liveSync) {
+      pushToLivePet({
+        mascot,
+        mood: "happy",
+        action: "idle",
+        lockAction: false,
+        speedScale: 1,
+        clear: true,
+      });
+      setLiveSync(false);
+    }
+  };
+
+  const stageContent = (
+    <div
+      className={`bg-slate-950 border border-slate-800 shadow-2xl flex flex-col overflow-hidden ${
+        standalone ? "w-full min-h-screen" : "rounded-2xl w-full max-w-5xl max-h-[90vh]"
+      }`}
+    >
+      {/* Top Dev Studio Header */}
+      <div className="px-5 py-3.5 border-b border-slate-800/90 bg-slate-900/80 flex items-center justify-between gap-3 flex-wrap">
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-xl bg-cyan-500/15 border border-cyan-400/40 flex items-center justify-center text-cyan-300">
+            <FlaskConical className="w-4 h-4" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-bold text-white">
+                余粮 Live2D / 桌宠动作预览调试器
+              </h2>
+              <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-500/20 text-amber-300 border border-amber-400/40">
+                DEV ONLY
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              实时调试 8 种交互动作、6 种额度情绪、鼠标视线追踪、光晕贴纸轮廓与深/浅窗口置顶对比度
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {appliedToast && (
+            <span className="text-xs text-emerald-300 bg-emerald-500/15 border border-emerald-400/30 px-2.5 py-1 rounded-lg flex items-center gap-1">
+              <Check className="w-3.5 h-3.5" />
+              {appliedToast}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={handleReset}
+            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 flex items-center gap-1.5"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            重置状态
+          </button>
+          {isTauriRuntime() && (
+            <button
+              type="button"
+              onClick={handleApplyToRealPet}
+              className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-medium text-white flex items-center gap-1.5"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              设为当前桌宠
+            </button>
+          )}
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white"
+              title="关闭调试器"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Main Split Workspace */}
+      <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-y-auto">
+        {/* Left: Interactive Live Preview Stage */}
+        <div className="lg:col-span-6 p-4 flex flex-col gap-3 border-b lg:border-b-0 lg:border-r border-slate-800/80">
+          {/* Backdrop Switcher */}
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
+              <Layers className="w-3.5 h-3.5 text-cyan-400" />
+              置顶背景模拟
+            </span>
+            <div className="flex items-center gap-1 flex-wrap">
+              {BACKDROP_MODES.map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => setBackdrop(b.id)}
+                  className={`px-2 py-1 rounded-md text-[11px] transition ${
+                    backdrop === b.id
+                      ? "bg-cyan-500/20 text-cyan-200 border border-cyan-400/50"
+                      : "bg-slate-900 text-slate-400 border border-slate-800 hover:text-slate-200"
+                  }`}
+                >
+                  {b.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Simulated Always-On-Top Stage Canvas */}
+          <div
+            className={`relative flex-1 min-h-[360px] rounded-2xl border border-slate-700/80 overflow-hidden flex flex-col items-center justify-center p-4 ${
+              backdrop === "web_light"
+                ? "bg-white text-slate-900"
+                : backdrop === "ide_dark"
+                ? "bg-[#111521] text-slate-300"
+                : backdrop === "space"
+                ? "bg-gradient-to-br from-[#020617] via-[#0F172A] to-[#1E1B4B] text-slate-200"
+                : "bg-slate-900"
+            }`}
+            style={
+              backdrop === "checker"
+                ? {
+                    backgroundImage:
+                      "linear-gradient(45deg, #1e293b 25%, transparent 25%), linear-gradient(-45deg, #1e293b 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #1e293b 75%), linear-gradient(-45deg, transparent 75%, #1e293b 75%)",
+                    backgroundSize: "20px 20px",
+                    backgroundPosition: "0 0, 0 10px, 10px -10px, -10px 0px",
+                  }
+                : undefined
+            }
+          >
+            {/* Background Dense Text Simulation (IDE Code or White Web Document) */}
+            {backdrop === "ide_dark" && (
+              <pre
+                aria-hidden="true"
+                className="pointer-events-none select-none absolute inset-0 p-4 text-[11px] leading-5 font-mono text-slate-400/75 overflow-hidden whitespace-pre-wrap"
+              >
+{`pub async fn refresh_all_quotas(state: &AppState) -> Result<Vec<QuotaSnapshot>> {
+  let accounts = state.storage.list_accounts()?; // Claude Code / Codex / Antigravity
+  for acc in accounts.iter().filter(|a| a.enabled) {
+    let dual = resolve_dual_quota_windows(acc); // 5h rolling + 1w weekly window
+    tracing::info!(account = %acc.label, rem = ?dual.five_hour, "synced");
+  }
+  // Verify always-on-top mascot & ticker contrast over dense dark syntax text
+  let summary = compute_dashboard_summary(&accounts, &settings);
+  bridge_hub.publish("quotas-updated", &summary);
+  Ok(accounts)
+}
+const PetStage = () => <StarfleetMascot mood="happy" interactive autoIdleActions />;
+// 0x22D3EE | 0x38BDF8 | 5h: 88% (↻3h12m) | 1w: 74% (↻4d8h) | Tokens: 1.42M`}
+              </pre>
+            )}
+            {backdrop === "web_light" && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none select-none absolute inset-0 p-5 text-xs leading-6 text-slate-800/80 overflow-hidden space-y-2"
+              >
+                <div className="font-bold text-base text-slate-900">
+                  浅色文档 / 网页密集文字背景测试（验证置顶贴纸边与轮播窗零透字）
+                </div>
+                <p>
+                  当余粮桌宠与底部额度轮播窗处于始终置顶状态时，即使覆盖在纯白网页、飞书文档、Notion
+                  或 Markdown 阅读器的高密度黑色文字上方，双层模切贴纸轮廓与 100% 不透明深色卡片也应当保持清晰边界，不与背后正文重叠混杂。
+                </p>
+                <p className="font-mono text-[11px] text-slate-700">
+                  Claude Code Max 5h 剩余 86% · OpenAI Codex 1w 剩余 72% · Antigravity Gemini/Claude 100% · DeepSeek ¥48.20 · Kimi ¥31.50
+                </p>
+                <p>
+                  移动鼠标观察桌宠实时视线跟随（LookAt），点击桌宠本身也可直接触发趣味互动动作，或在右侧控制台锁定任意动作逐帧微调。
+                </p>
+              </div>
+            )}
+
+            {/* Status Pill Overlay */}
+            <div className="absolute top-3 left-3 z-20 flex items-center gap-1.5">
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-950/90 text-cyan-300 border border-slate-700/90">
+                {mascot === "starfleet" ? "Nova-7 星巡机甲" : "LiangBao 粮宝"} · {mood} · {lastTriggered}
+              </span>
+            </div>
+
+            {/* Interactive Pet Widget (Exact 1:1 Desktop Floating Proportions) */}
+            <div className="relative z-10 flex flex-col items-center">
+              <div className="w-[204px] h-[184px] flex items-center justify-center cursor-pointer">
+                {mascot === "starfleet" ? (
+                  <StarfleetMascot
+                    mood={mood}
+                    sizeClass="w-[196px] h-[184px]"
+                    showAura={showAura}
+                    animated={animated}
+                    interactive={!manualLook}
+                    autoIdleActions={autoIdleActions && !lockAction}
+                    action={action === "idle" && !lockAction ? null : action}
+                    lookOverride={manualLook ? { x: lookX, y: lookY } : null}
+                    speedScale={speedScale}
+                    onActionTriggered={(a) => setLastTriggered(a)}
+                  />
+                ) : (
+                  <YuLiangMascot
+                    mood={mood}
+                    sizeClass="w-[196px] h-[184px]"
+                    showAura={showAura}
+                    animated={animated}
+                    interactive={!manualLook}
+                    autoIdleActions={autoIdleActions && !lockAction}
+                    action={action === "idle" && !lockAction ? null : action}
+                    lookOverride={manualLook ? { x: lookX, y: lookY } : null}
+                    speedScale={speedScale}
+                    onActionTriggered={(a) => setLastTriggered(a)}
+                  />
+                )}
+              </div>
+
+              {showMockTicker && (
+                <div className="-mt-3 w-[260px] rounded-2xl bg-gradient-to-b from-[#131C31] to-[#080D1A] border border-slate-300/35 shadow-[0_6px_14px_rgba(0,0,0,0.72),0_0_0_1.5px_rgba(2,6,23,0.96),inset_0_1px_0_rgba(255,255,255,0.18)] px-2.5 py-1.5 select-none">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            mood === "alert"
+                              ? "bg-rose-500 animate-pulse"
+                              : mood === "sleepy"
+                              ? "bg-amber-400"
+                              : mood === "offline"
+                              ? "bg-slate-400"
+                              : "bg-emerald-400"
+                          }`}
+                        />
+                        <span className="text-[11px] font-semibold text-white truncate">
+                          Claude Code Max (预览模拟)
+                        </span>
+                      </div>
+                      <span className="text-xs font-bold tabular-nums text-emerald-300">
+                        {mood === "alert" ? "4%" : mood === "sleepy" ? "18%" : "88%"}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="flex-1 px-1.5 py-0.5 rounded-md border border-cyan-400/55 bg-[#0D2537] text-cyan-100 text-[9px] font-mono flex justify-between">
+                        <span>⚡5h <strong className="text-white">88%</strong></span>
+                        <span>↻3h12m</span>
+                      </span>
+                      <span className="flex-1 px-1.5 py-0.5 rounded-md border border-indigo-400/55 bg-[#191D3D] text-indigo-100 text-[9px] font-mono flex justify-between">
+                        <span>📅1w <strong className="text-white">74%</strong></span>
+                        <span>↻4d8h</span>
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="absolute bottom-2.5 right-3 z-20 text-[10px] px-2 py-0.5 rounded bg-slate-950/85 text-slate-300 border border-slate-700/80">
+              提示：移动鼠标可测视线追踪 · 点击角色可触发随机交互动作
+            </div>
+          </div>
+        </div>
+
+        {/* Right: Controls Panel */}
+        <div className="lg:col-span-6 p-4 space-y-4 overflow-y-auto">
+          {/* 1. Mascot Selector */}
+          <div className="space-y-2">
+            <div className="text-xs font-semibold text-slate-200">1. 选择调试形象</div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setMascot("starfleet")}
+                className={`p-3 rounded-xl border text-left transition ${
+                  mascot === "starfleet"
+                    ? "border-cyan-400/70 bg-cyan-500/15"
+                    : "border-slate-800 bg-slate-900/70 hover:border-slate-700"
+                }`}
+              >
+                <div className="text-xs font-bold text-white flex items-center justify-between">
+                  <span>🚀 星巡机甲 · Nova-7</span>
+                  {mascot === "starfleet" && <span className="text-[10px] text-cyan-300">调试中</span>}
+                </div>
+                <div className="text-[10px] text-slate-400 mt-1">
+                  星际战队战术机甲 · 翼展推进器 + 全息轨道环 + OLED 护目镜
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMascot("liangbao")}
+                className={`p-3 rounded-xl border text-left transition ${
+                  mascot === "liangbao"
+                    ? "border-amber-400/70 bg-amber-500/15"
+                    : "border-slate-800 bg-slate-900/70 hover:border-slate-700"
+                }`}
+              >
+                <div className="text-xs font-bold text-white flex items-center justify-between">
+                  <span>🐹 粮宝 · LiangBao</span>
+                  {mascot === "liangbao" && <span className="text-[10px] text-amber-300">调试中</span>}
+                </div>
+                <div className="text-[10px] text-slate-400 mt-1">
+                  囤 Token 仓鼠 · 独立抖耳 + 弹性稻穗天线 + 炫饭金豆泉涌
+                </div>
+              </button>
+            </div>
+          </div>
+
+          {/* 2. Action Trigger Matrix */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                <Play className="w-3.5 h-3.5 text-cyan-400" />
+                2. 动作触发器（点击即播）
+              </span>
+              <button
+                type="button"
+                onClick={() => setLockAction((v) => !v)}
+                className={`px-2 py-0.5 rounded-md text-[11px] flex items-center gap-1 border transition ${
+                  lockAction
+                    ? "bg-amber-500/20 text-amber-200 border-amber-400/50"
+                    : "bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200"
+                }`}
+                title="锁定后动作将持续循环播放，方便逐帧调试"
+              >
+                {lockAction ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                {lockAction ? "已锁定循环" : "单次播放"}
+              </button>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+              {PET_ACTIONS.map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  onClick={() => handleSelectAction(a.id)}
+                  title={a.description}
+                  className={`px-2.5 py-2 rounded-xl border text-left transition ${
+                    action === a.id
+                      ? "border-cyan-400/75 bg-cyan-500/20 text-white"
+                      : "border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700 hover:text-white"
+                  }`}
+                >
+                  <div className="text-[11px] font-semibold truncate">{a.shortLabel}</div>
+                  <div className="text-[9px] font-mono text-slate-400 truncate mt-0.5">{a.id}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 3. Mood Switcher */}
+          <div className="space-y-2">
+            <div className="text-xs font-semibold text-slate-200">3. 额度情绪状态（6 种）</div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {PET_MOODS.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setMood(m.id)}
+                  title={m.hint}
+                  className={`px-2.5 py-1.5 rounded-xl border text-left transition ${
+                    mood === m.id
+                      ? "border-emerald-400/70 bg-emerald-500/15 text-emerald-100"
+                      : "border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700"
+                  }`}
+                >
+                  <div className="text-[11px] font-semibold">{m.label}</div>
+                  <div className="text-[9px] text-slate-400 truncate">{m.id}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 4. Rig, Gaze & Speed Sliders */}
+          <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs text-slate-300 flex items-center gap-1.5">
+                <Gauge className="w-3.5 h-3.5 text-cyan-400" />
+                动画倍速：<strong className="font-mono text-cyan-300">{speedScale.toFixed(1)}x</strong>
+              </span>
+              <input
+                type="range"
+                min={0.4}
+                max={2.0}
+                step={0.1}
+                value={speedScale}
+                onChange={(e) => setSpeedScale(Number(e.target.value))}
+                className="w-40 accent-cyan-400"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <label className="text-xs text-slate-300 flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={manualLook}
+                  onChange={(e) => setManualLook(e.target.checked)}
+                  className="accent-cyan-400"
+                />
+                <Eye className="w-3.5 h-3.5 text-cyan-400" />
+                手动控制视线 LookAt（取消则鼠标跟随）
+              </label>
+            </div>
+
+            {manualLook && (
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <label className="text-[11px] text-slate-400 space-y-1">
+                  <div>水平 X: <span className="font-mono text-cyan-300">{lookX.toFixed(2)}</span></div>
+                  <input
+                    type="range"
+                    min={-1}
+                    max={1}
+                    step={0.05}
+                    value={lookX}
+                    onChange={(e) => setLookX(Number(e.target.value))}
+                    className="w-full accent-cyan-400"
+                  />
+                </label>
+                <label className="text-[11px] text-slate-400 space-y-1">
+                  <div>垂直 Y: <span className="font-mono text-cyan-300">{lookY.toFixed(2)}</span></div>
+                  <input
+                    type="range"
+                    min={-1}
+                    max={1}
+                    step={0.05}
+                    value={lookY}
+                    onChange={(e) => setLookY(Number(e.target.value))}
+                    className="w-full accent-cyan-400"
+                  />
+                </label>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2 pt-1 text-[11px] text-slate-300">
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showAura}
+                  onChange={(e) => setShowAura(e.target.checked)}
+                  className="accent-cyan-400"
+                />
+                光晕 + 模切贴纸描边
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showMockTicker}
+                  onChange={(e) => setShowMockTicker(e.target.checked)}
+                  className="accent-cyan-400"
+                />
+                显示模拟余粮轮播窗
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={animated}
+                  onChange={(e) => setAnimated(e.target.checked)}
+                  className="accent-cyan-400"
+                />
+                启用骨骼与粒子动画
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoIdleActions}
+                  onChange={(e) => setAutoIdleActions(e.target.checked)}
+                  className="accent-cyan-400"
+                />
+                自动待机随机微动作
+              </label>
+            </div>
+          </div>
+
+          {/* 5. Live Desktop Sync (Tauri Dev Mode) */}
+          {isTauriRuntime() && (
+            <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-semibold text-cyan-200 flex items-center gap-1.5">
+                  <Radio className="w-3.5 h-3.5" />
+                  实时联调桌面悬浮窗（Live Sync）
+                </div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  开启后，你在左侧切换的情绪、动作与形象会实时同步到桌面置顶桌宠窗口
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !liveSync;
+                  setLiveSync(next);
+                  if (!next) {
+                    pushToLivePet({
+                      mascot,
+                      mood: "happy",
+                      action: "idle",
+                      lockAction: false,
+                      speedScale: 1,
+                      clear: true,
+                    });
+                  }
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 transition ${
+                  liveSync
+                    ? "bg-emerald-500 text-slate-950"
+                    : "bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-cyan-500/40"
+                }`}
+              >
+                {liveSync ? "联调中 · 点击停止" : "开启实时同步"}
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  if (standalone) {
+    return stageContent;
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div onClick={(e) => e.stopPropagation()} className="w-full max-w-5xl">
+        {stageContent}
+      </div>
+    </div>
+  );
+};
+
+export { resolveBuiltInMascotId };

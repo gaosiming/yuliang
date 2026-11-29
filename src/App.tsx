@@ -9,6 +9,7 @@ import {
   Clock,
   CopyPlus,
   Edit3,
+  FlaskConical,
   FolderGit2,
   Globe,
   Layers,
@@ -37,6 +38,7 @@ import {
 import { AccountModal } from "./components/AccountModal";
 import { ConsentModal } from "./components/ConsentModal";
 import { Live2DManagerModal } from "./components/Live2DManagerModal";
+import { PetDebugStudio, resolveBuiltInMascotId } from "./components/PetDebugStudio";
 import {
   CompactDualWindowPills,
   QuotaDualWindowPanel,
@@ -126,6 +128,7 @@ export const App: React.FC = () => {
   const [cloningAccount, setCloningAccount] = useState<AccountRecord | null>(null);
   const [quickProviderId, setQuickProviderId] = useState<string | undefined>(undefined);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showPetDebugModal, setShowPetDebugModal] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<
     "library" | "carousel" | "generator"
   >("library");
@@ -381,7 +384,14 @@ export const App: React.FC = () => {
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-500/20 via-slate-900 to-cyan-500/20 border border-amber-400/30 flex items-center justify-center shadow-lg shadow-amber-500/10 overflow-hidden">
-              <YuLiangMascot mood="happy" sizeClass="w-10 h-10" showAura={false} animated={false} />
+              <YuLiangMascot
+                mood="happy"
+                sizeClass="w-10 h-10"
+                showAura={false}
+                animated={false}
+                interactive={false}
+                autoIdleActions={false}
+              />
             </div>
             <div>
               <div className="flex items-center gap-2">
@@ -458,6 +468,17 @@ export const App: React.FC = () => {
               <Sparkles className="w-3.5 h-3.5" />
               {settings.petVisible ? "桌宠已开启" : "开启桌宠"}
             </button>
+
+            {import.meta.env.DEV && (
+              <button
+                onClick={() => setShowPetDebugModal(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-amber-400/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 transition"
+                title="开发模式专属：Live2D / 桌宠动作预览调试器（亦可通过 /pet-debug.html 独立访问）"
+              >
+                <FlaskConical className="w-3.5 h-3.5" />
+                桌宠调试
+              </button>
+            )}
 
             <button
               onClick={() => {
@@ -1113,6 +1134,15 @@ export const App: React.FC = () => {
           initialTab={settingsInitialTab}
           onSettingsChange={handleUpdateSettings}
           onClose={() => setShowSettingsModal(false)}
+        />
+      )}
+      {import.meta.env.DEV && showPetDebugModal && (
+        <PetDebugStudio
+          initialMascot={resolveBuiltInMascotId(settings.activeLive2dModelId)}
+          onAppliedModelId={(modelId) =>
+            setSettings((s) => ({ ...s, activeLive2dModelId: modelId }))
+          }
+          onClose={() => setShowPetDebugModal(false)}
         />
       )}
       {settingsLoaded && !settings.consentAccepted && (
