@@ -386,12 +386,13 @@ fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
 fn apply_pet_window_geometry(app: &AppHandle, settings: &AppSettings) {
     if let Some(pet) = app.get_webview_window("pet") {
         let (w, h) = match (settings.pet_character_visible, settings.pet_carousel_enabled) {
-            (true, true) => (272.0, 258.0),
+            (true, true) => (276.0, 264.0),
             (true, false) => (220.0, 196.0),
-            (false, true) => (272.0, 86.0),
+            (false, true) => (276.0, 92.0),
             (false, false) => (220.0, 196.0),
         };
         let _ = pet.set_size(tauri::LogicalSize::new(w, h));
+        let _ = pet.set_visible_on_all_workspaces(true);
     }
 }
 
@@ -406,12 +407,13 @@ fn update_settings(
     }
     state.storage.save_settings(&settings)?;
 
-    // Apply pet window visibility, tight geometry & always-on-top across Win/macOS/Linux
+    // Apply pet window visibility, tight geometry, all-Spaces following & always-on-top across Win/macOS/Linux
     if let Some(pet) = app.get_webview_window("pet") {
         let _ = pet.set_always_on_top(settings.pet_always_on_top);
         apply_pet_window_geometry(&app, &settings);
         if settings.pet_visible {
             let _ = pet.show();
+            let _ = pet.set_visible_on_all_workspaces(true);
         } else {
             let _ = pet.hide();
         }
@@ -449,6 +451,7 @@ fn accept_user_consent(
         apply_pet_window_geometry(&app, &settings);
         if let Some(pet) = app.get_webview_window("pet") {
             let _ = pet.show();
+            let _ = pet.set_visible_on_all_workspaces(true);
         }
     }
 
@@ -471,6 +474,7 @@ fn toggle_pet_window(app: AppHandle, state: State<'_, AppState>) -> Result<bool,
         if settings.pet_visible {
             apply_pet_window_geometry(&app, &settings);
             let _ = pet.show();
+            let _ = pet.set_visible_on_all_workspaces(true);
             let _ = pet.set_focus();
         } else {
             let _ = pet.hide();
@@ -1059,28 +1063,18 @@ fn format_tray_carousel_tooltip(
     )
 }
 
-fn render_tray_carousel_now(
-    app: &AppHandle,
-    storage: &Arc<AppStorage>,
+fn compute_tray_title_and_tooltip(
+    storage: &AppStorage,
     index: usize,
     paused: bool,
-) {
-    let Some(tray) = app.tray_by_id("main-tray") else {
-        return;
-    };
-    let Ok(accounts) = storage.list_accounts() else {
-        return;
-    };
-    let Ok(settings) = storage.get_settings() else {
-        return;
-    };
+) -> Option<(String, String)> {
+    let accounts = storage.list_accounts().ok()?;
+    let settings = storage.get_settings().ok()?;
     let pet_state = compute_pet_state(&accounts, &settings);
 
     if !settings.tray_carousel_enabled {
-        let _ = tray.set_title(Some(""));
         let tip = format!("余粮 — {} | {}", pet_state.headline, pet_state.subtext);
-        let _ = tray.set_tooltip(Some(tip));
-        return;
+        return Some((String::new(), tip));
     }
 
     let mut list = select_carousel_accounts(&accounts, &settings);
@@ -1090,14 +1084,12 @@ fn render_tray_carousel_now(
     }
     if list.is_empty() {
         let fallback_title = if settings.offline_mode {
-            "⚪ 余粮离线"
+            "⚪ 余粮离线".to_string()
         } else {
-            "余粮"
+            "余粮".to_string()
         };
-        let _ = tray.set_title(Some(fallback_title));
         let tip = format!("余粮 — {} | {}", pet_state.headline, pet_state.subtext);
-        let _ = tray.set_tooltip(Some(tip));
-        return;
+        return Some((fallback_title, tip));
     }
 
     let cur_idx = index % list.len();
@@ -1105,6 +1097,27 @@ fn render_tray_carousel_now(
     let mode = settings.quota_display_mode.as_str();
     let title = format_tray_account_title(acc, paused, mode);
     let tip = format_tray_carousel_tooltip(acc, cur_idx, list.len(), &pet_state, mode);
+    Some((title, tip))
+}
+
+fn render_tray_carousel_now(
+    app: &AppHandle,
+    storage: &Arc<AppStorage>,
+    index: usize,
+    paused: bool,
+    force_relayout: bool,
+) {
+    let Some(tray) = app.tray_by_id("main-tray") else {
+        return;
+    };
+    let Some((title, tip)) = compute_tray_title_and_tooltip(storage, index, paused) else {
+        return;
+    };
+
+    if force_relayout && !title.is_empty() {
+        // Clearing first guarantees macOS AppKit recalculates NSVariableStatusItemLength and repaints immediately
+        let _ = tray.set_title(Some(""));
+    }
     let _ = tray.set_title(Some(title));
     let _ = tray.set_tooltip(Some(tip));
 }
@@ -1130,6 +1143,7 @@ fn broadcast_state_updates(app: &AppHandle, storage: &Arc<AppStorage>, reset_ids
             storage,
             state.tray_carousel_index.load(Ordering::Relaxed),
             state.tray_carousel_paused.load(Ordering::Relaxed),
+            true,
         );
         state.tray_carousel_notify.notify_one();
     } else if let Some(tray) = app.tray_by_id("main-tray") {
@@ -1157,7 +1171,7 @@ fn broadcast_state_updates(app: &AppHandle, storage: &Arc<AppStorage>, reset_ids
     }
 }
 
-fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+fn setup_tray(app: &tauri::App, storage: &AppStorage) -> tauri::Result<()> {
     let open_item = MenuItem::with_id(app, "open_dashboard", "打开账号总览面板", true, None::<&str>)?;
     let pet_item = MenuItem::with_id(app, "toggle_pet", "显示 / 隐藏 Live2D 桌宠", true, None::<&str>)?;
     let sep_carousel = PredefinedMenuItem::separator(app)?;
@@ -1211,10 +1225,18 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         ],
     )?;
 
+    let (initial_title, initial_tooltip) = compute_tray_title_and_tooltip(storage, 0, false)
+        .unwrap_or_else(|| {
+            (
+                "余粮".to_string(),
+                "余粮 (YuLiang) — 全平台大模型账号与额度管家".to_string(),
+            )
+        });
+
     let mut builder = TrayIconBuilder::with_id("main-tray")
         .menu(&menu)
-        .title("余粮")
-        .tooltip("余粮 (YuLiang) — 全平台大模型账号与额度管家")
+        .title(&initial_title)
+        .tooltip(&initial_tooltip)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open_dashboard" => show_main_window(app.clone()),
@@ -1230,7 +1252,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                         .fetch_add(1, Ordering::Relaxed)
                         .wrapping_add(1);
                     let paused = state.tray_carousel_paused.load(Ordering::Relaxed);
-                    render_tray_carousel_now(app, &state.storage, next, paused);
+                    render_tray_carousel_now(app, &state.storage, next, paused, false);
                     state.tray_carousel_notify.notify_one();
                 }
             }
@@ -1239,7 +1261,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                     let prev = state.tray_carousel_paused.fetch_xor(true, Ordering::Relaxed);
                     let now_paused = !prev;
                     let idx = state.tray_carousel_index.load(Ordering::Relaxed);
-                    render_tray_carousel_now(app, &state.storage, idx, now_paused);
+                    render_tray_carousel_now(app, &state.storage, idx, now_paused, false);
                     state.tray_carousel_notify.notify_one();
                 }
             }
@@ -1360,6 +1382,7 @@ pub fn run() {
             apply_pet_window_geometry(app.handle(), &settings);
             if let Some(pet) = app.get_webview_window("pet") {
                 let _ = pet.set_always_on_top(settings.pet_always_on_top);
+                let _ = pet.set_visible_on_all_workspaces(true);
                 if !settings.pet_visible || !settings.consent_accepted {
                     let _ = pet.hide();
                 }
@@ -1380,7 +1403,7 @@ pub fn run() {
                 });
             }
 
-            setup_tray(app)?;
+            setup_tray(app, &storage)?;
 
             let bridge_hub = EmbedBridgeHub::new();
             if settings.embed_bridge_enabled {
@@ -1404,13 +1427,29 @@ pub fn run() {
                 tray_carousel_notify: tray_carousel_notify.clone(),
             });
 
-            // Immediately render the first account preview on the top menu bar / system tray
-            render_tray_carousel_now(app.handle(), &storage, 0, false);
-
             // Background top menu bar (macOS status bar / system tray) quota carousel loop
             let tray_handle = app.handle().clone();
             let tray_storage = storage.clone();
             tauri::async_runtime::spawn(async move {
+                // Post-launch macOS AppKit runloop sync:
+                // NSStatusItem built inside `.setup()` runs before `applicationDidFinishLaunching` finishes,
+                // which can leave `NSStatusBarButton` / `TrayTarget` un-laid-out until a user click occurs.
+                // Re-attaching once on the live runloop + forcing a title relayout guarantees immediate visibility.
+                tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                #[cfg(target_os = "macos")]
+                if let Some(tray) = tray_handle.tray_by_id("main-tray") {
+                    let _ = tray.set_visible(false);
+                    let _ = tray.set_visible(true);
+                }
+                let paused0 = tray_carousel_paused.load(Ordering::Relaxed);
+                let idx0 = tray_carousel_index.load(Ordering::Relaxed);
+                render_tray_carousel_now(&tray_handle, &tray_storage, idx0, paused0, true);
+
+                tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                let paused1 = tray_carousel_paused.load(Ordering::Relaxed);
+                let idx1 = tray_carousel_index.load(Ordering::Relaxed);
+                render_tray_carousel_now(&tray_handle, &tray_storage, idx1, paused1, true);
+
                 loop {
                     let cur_settings = tray_storage.get_settings().unwrap_or_default();
                     let interval_secs = cur_settings.pet_carousel_interval_seconds.max(2) as u64;
@@ -1424,12 +1463,12 @@ pub fn run() {
                             } else {
                                 tray_carousel_index.load(Ordering::Relaxed)
                             };
-                            render_tray_carousel_now(&tray_handle, &tray_storage, idx, paused);
+                            render_tray_carousel_now(&tray_handle, &tray_storage, idx, paused, false);
                         }
                         _ = tray_carousel_notify.notified() => {
                             let paused = tray_carousel_paused.load(Ordering::Relaxed);
                             let idx = tray_carousel_index.load(Ordering::Relaxed);
-                            render_tray_carousel_now(&tray_handle, &tray_storage, idx, paused);
+                            render_tray_carousel_now(&tray_handle, &tray_storage, idx, paused, true);
                         }
                     }
                 }
@@ -1534,6 +1573,7 @@ pub fn run() {
                         let _ = state.storage.save_settings(&s);
                         if let Some(pet) = app.get_webview_window("pet") {
                             let _ = pet.set_always_on_top(s.pet_always_on_top);
+                            let _ = pet.set_visible_on_all_workspaces(true);
                         }
                         let _ = app.emit("settings://updated", &s);
                     }

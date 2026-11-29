@@ -128,7 +128,70 @@ export const YuLiangMascot: React.FC<YuLiangMascotProps> = ({
         {showAura && <circle cx="100" cy="104" r="124" fill={`url(#${ids.aura})`} />}
 
         {/* === Soft Contact Shadow Under Feet === */}
-        {showAura && <ellipse cx="100" cy="182" rx="54" ry="11" fill={`url(#${ids.shadow})`} />}
+        {showAura && <ellipse cx="100" cy="182" rx="58" ry="12" fill={`url(#${ids.shadow})`} />}
+
+        {/* === Pure-SVG Die-Cut Dual-Contrast Sticker Rim (Separates mascot cleanly over both white pages and dark IDEs without CSS filter clipping) === */}
+        {showAura && (
+          <g pointerEvents="none">
+            {/* Layer 1: Outer deep obsidian contrast rim (carves silhouette cleanly on bright white pages & text) */}
+            <g
+              fill="#090E1A"
+              stroke="#090E1A"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+              opacity="0.82"
+            >
+              <path d="M100 44 Q98 28 107 20" fill="none" strokeWidth="14" />
+              <ellipse cx="97" cy="31" rx="5.5" ry="2.6" transform="rotate(-32 97 31)" strokeWidth="11" />
+              <ellipse cx="106" cy="30" rx="5.5" ry="2.6" transform="rotate(28 106 30)" strokeWidth="11" />
+              {isAlert ? (
+                <circle cx="109" cy="17" r="9" strokeWidth="12" />
+              ) : (
+                <path
+                  d="M108 9 L110.8 15.2 L117 18 L110.8 20.8 L108 27 L105.2 20.8 L99 18 L105.2 15.2 Z"
+                  strokeWidth="11"
+                />
+              )}
+              <circle cx="56" cy="58" r="17" strokeWidth="15" />
+              <circle cx="144" cy="58" r="17" strokeWidth="15" />
+              <path
+                d="M44 114 C40 76, 62 44, 100 44 C138 44, 160 76, 156 114 C161 142, 146 172, 100 172 C54 172, 39 142, 44 114 Z"
+                strokeWidth="16"
+              />
+              <ellipse cx="76" cy="171" rx="11" ry="6.5" strokeWidth="14" />
+              <ellipse cx="124" cy="171" rx="11" ry="6.5" strokeWidth="14" />
+            </g>
+
+            {/* Layer 2: Inner crisp warm-white vinyl sticker border (pops cleanly on dark IDEs & terminal code) */}
+            <g
+              fill="#FFFDF7"
+              stroke="#FFFDF7"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+              opacity="0.98"
+            >
+              <path d="M100 44 Q98 28 107 20" fill="none" strokeWidth="9.5" />
+              <ellipse cx="97" cy="31" rx="5.5" ry="2.6" transform="rotate(-32 97 31)" strokeWidth="7" />
+              <ellipse cx="106" cy="30" rx="5.5" ry="2.6" transform="rotate(28 106 30)" strokeWidth="7" />
+              {isAlert ? (
+                <circle cx="109" cy="17" r="9" strokeWidth="7.5" />
+              ) : (
+                <path
+                  d="M108 9 L110.8 15.2 L117 18 L110.8 20.8 L108 27 L105.2 20.8 L99 18 L105.2 15.2 Z"
+                  strokeWidth="7"
+                />
+              )}
+              <circle cx="56" cy="58" r="17" strokeWidth="10" />
+              <circle cx="144" cy="58" r="17" strokeWidth="10" />
+              <path
+                d="M44 114 C40 76, 62 44, 100 44 C138 44, 160 76, 156 114 C161 142, 146 172, 100 172 C54 172, 39 142, 44 114 Z"
+                strokeWidth="10.5"
+              />
+              <ellipse cx="76" cy="171" rx="11" ry="6.5" strokeWidth="9" />
+              <ellipse cx="124" cy="171" rx="11" ry="6.5" strokeWidth="9" />
+            </g>
+          </g>
+        )}
 
         {/* === Top AI Wheat-Spark Antenna (大模型 + 余粮 稻穗天线) === */}
         <g>
@@ -414,7 +477,11 @@ export const YuLiangMascot: React.FC<YuLiangMascotProps> = ({
             <text
               x="146"
               y="72"
-              fill="#94A3B8"
+              fill="#E2E8F0"
+              stroke="#0F172A"
+              strokeWidth="3"
+              paintOrder="stroke"
+              strokeLinejoin="round"
               fontSize="14"
               fontWeight="800"
               fontFamily="system-ui, sans-serif"
@@ -424,7 +491,11 @@ export const YuLiangMascot: React.FC<YuLiangMascotProps> = ({
             <text
               x="156"
               y="60"
-              fill="#CBD5E1"
+              fill="#F8FAFC"
+              stroke="#0F172A"
+              strokeWidth="3.5"
+              paintOrder="stroke"
+              strokeLinejoin="round"
               fontSize="18"
               fontWeight="800"
               fontFamily="system-ui, sans-serif"
@@ -562,19 +633,25 @@ export const YuLiangMascot: React.FC<YuLiangMascotProps> = ({
             <path
               d="M32 68 L34 73 L39 75 L34 77 L32 82 L30 77 L25 75 L30 73 Z"
               fill="#FDE047"
-              stroke="#B45309"
-              strokeWidth="1"
+              stroke="#0F172A"
+              strokeWidth="2.2"
+              paintOrder="stroke"
+              strokeLinejoin="round"
             />
             <path
               d="M168 74 L169.8 78 L174 79.8 L169.8 81.6 L168 85.8 L166.2 81.6 L162 79.8 L166.2 78 Z"
               fill="#38BDF8"
+              stroke="#0F172A"
+              strokeWidth="2.2"
+              paintOrder="stroke"
+              strokeLinejoin="round"
             />
             {isCelebrate && (
               <>
-                <circle cx="42" cy="44" r="4" fill="#34D399" />
-                <circle cx="158" cy="46" r="4.5" fill="#FBBF24" />
-                <circle cx="170" cy="108" r="3.5" fill="#F472B6" />
-                <circle cx="28" cy="112" r="3.5" fill="#38BDF8" />
+                <circle cx="42" cy="44" r="4" fill="#34D399" stroke="#0F172A" strokeWidth="1.6" paintOrder="stroke" />
+                <circle cx="158" cy="46" r="4.5" fill="#FBBF24" stroke="#0F172A" strokeWidth="1.6" paintOrder="stroke" />
+                <circle cx="170" cy="108" r="3.5" fill="#F472B6" stroke="#0F172A" strokeWidth="1.6" paintOrder="stroke" />
+                <circle cx="28" cy="112" r="3.5" fill="#38BDF8" stroke="#0F172A" strokeWidth="1.6" paintOrder="stroke" />
               </>
             )}
           </g>

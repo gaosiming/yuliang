@@ -552,11 +552,14 @@ export const CompactDualWindowPills: React.FC<CompactDualWindowPillsProps> = ({
 
   const renderPill = (variant: "5h" | "1w", w: QuotaWindow | null) => {
     const is5h = variant === "5h";
+    const isPet = size === "pet";
     if (!w) {
       return (
         <span
-          className={`inline-flex items-center gap-1 rounded-md border border-dashed border-slate-700/80 bg-slate-900/60 text-slate-500 ${
-            size === "pet" ? "px-1.5 py-0.5 text-[9px]" : "px-2 py-0.5 text-[10px]"
+          className={`inline-flex items-center gap-1 rounded-md border border-dashed ${
+            isPet
+              ? "border-slate-600 bg-[#12192A] text-slate-300 px-1.5 py-0.5 text-[9px] flex-1 justify-center"
+              : "border-slate-700/80 bg-slate-900/60 text-slate-500 px-2 py-0.5 text-[10px]"
           }`}
         >
           <span className="font-mono">{variant}</span>
@@ -573,7 +576,15 @@ export const CompactDualWindowPills: React.FC<CompactDualWindowPillsProps> = ({
     const clk = formatResetClock(w.resetAt, nowMs);
     const val = formatWindowValue(w, displayMode);
 
-    const tone = isCrit
+    const tone = isPet
+      ? isCrit
+        ? "border-rose-400/75 bg-[#2F101E] text-rose-100"
+        : isWarn
+        ? "border-amber-400/75 bg-[#2D1F0B] text-amber-100"
+        : is5h
+        ? "border-cyan-400/55 bg-[#0D2537] text-cyan-100"
+        : "border-indigo-400/55 bg-[#191D3D] text-indigo-100"
+      : isCrit
       ? "border-rose-500/40 bg-rose-500/15 text-rose-200"
       : isWarn
       ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
@@ -593,18 +604,18 @@ export const CompactDualWindowPills: React.FC<CompactDualWindowPillsProps> = ({
     return (
       <span
         className={`relative overflow-hidden inline-flex items-center gap-1 rounded-md border font-mono tabular-nums ${tone} ${
-          size === "pet" ? "px-1.5 py-0.5 text-[9px] flex-1 justify-between" : "px-2 py-0.5 text-[10px]"
+          isPet ? "px-1.5 py-0.5 text-[9px] flex-1 justify-between" : "px-2 py-0.5 text-[10px]"
         }`}
         title={clk ? `${w.label} · ${modeHint} ${val} · ${clk} 刷新` : `${w.label} · ${modeHint} ${val}`}
       >
         <span className="inline-flex items-center gap-0.5 shrink-0">
           {is5h ? <Zap className="w-2.5 h-2.5" /> : <CalendarClock className="w-2.5 h-2.5" />}
-          <span className="opacity-80">{variant}</span>
+          <span className={isPet ? "opacity-90" : "opacity-80"}>{variant}</span>
           <strong className="font-semibold text-white">
             {isUsed && val !== "--" && !val.startsWith("剩") ? `用${val}` : val}
           </strong>
         </span>
-        {cd && <span className="opacity-75 text-[9px] truncate">↻{cd}</span>}
+        {cd && <span className={`${isPet ? "opacity-90" : "opacity-75"} text-[9px] truncate`}>↻{cd}</span>}
         {barPct !== null && (
           <span
             className={`absolute bottom-0 left-0 h-[2px] ${barTone} transition-all duration-300`}
