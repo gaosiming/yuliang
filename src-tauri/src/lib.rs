@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use chrono::Utc;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
@@ -478,6 +478,91 @@ fn open_pet_carousel_settings(app: AppHandle) {
         let _ = win.set_focus();
     }
     let _ = app.emit("ui://open-pet-carousel", ());
+}
+
+#[tauri::command]
+fn show_pet_context_menu(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let Some(pet) = app.get_webview_window("pet") else {
+        return Ok(());
+    };
+    let settings = state.storage.get_settings().unwrap_or_default();
+
+    let open_dashboard =
+        MenuItem::with_id(&app, "pet_open_dashboard", "打开余粮总览面板", true, None::<&str>)
+            .map_err(|e| e.to_string())?;
+    let refresh_now =
+        MenuItem::with_id(&app, "pet_refresh_now", "立即刷新所有额度", true, None::<&str>)
+            .map_err(|e| e.to_string())?;
+    let sep1 = PredefinedMenuItem::separator(&app).map_err(|e| e.to_string())?;
+    let toggle_carousel = CheckMenuItem::with_id(
+        &app,
+        "pet_toggle_carousel",
+        "显示底部余粮轮播",
+        true,
+        settings.pet_carousel_enabled,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let next_carousel = MenuItem::with_id(
+        &app,
+        "pet_next_carousel",
+        "切换下一条额度",
+        settings.pet_carousel_enabled,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let config_carousel = MenuItem::with_id(
+        &app,
+        "pet_open_carousel_settings",
+        "配置轮播列表...",
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let sep2 = PredefinedMenuItem::separator(&app).map_err(|e| e.to_string())?;
+    let toggle_display_mode = CheckMenuItem::with_id(
+        &app,
+        "pet_toggle_display_mode",
+        "用量视角（取消为余量视角）",
+        true,
+        settings.quota_display_mode == "used",
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let toggle_always_on_top = CheckMenuItem::with_id(
+        &app,
+        "pet_toggle_always_on_top",
+        "桌宠始终置顶",
+        true,
+        settings.pet_always_on_top,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let sep3 = PredefinedMenuItem::separator(&app).map_err(|e| e.to_string())?;
+    let hide_pet =
+        MenuItem::with_id(&app, "pet_hide", "隐藏悬浮桌宠", true, None::<&str>)
+            .map_err(|e| e.to_string())?;
+
+    let menu = Menu::with_items(
+        &app,
+        &[
+            &open_dashboard,
+            &refresh_now,
+            &sep1,
+            &toggle_carousel,
+            &next_carousel,
+            &config_carousel,
+            &sep2,
+            &toggle_display_mode,
+            &toggle_always_on_top,
+            &sep3,
+            &hide_pet,
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+
+    pet.popup_menu(&menu).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1355,6 +1440,65 @@ pub fn run() {
 
             Ok(())
         })
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "pet_open_dashboard" => show_main_window(app.clone()),
+            "pet_refresh_now" => {
+                let handle = app.clone();
+                if let Some(state) = app.try_state::<AppState>() {
+                    let storage = state.storage.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = refresh_all_internal(&handle, &storage).await;
+                    });
+                }
+            }
+            "pet_toggle_carousel" => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    if let Ok(mut s) = state.storage.get_settings() {
+                        s.pet_carousel_enabled = !s.pet_carousel_enabled;
+                        let _ = state.storage.save_settings(&s);
+                        let _ = app.emit("settings://updated", &s);
+                        state.bridge_hub.publish("settings-updated", &s);
+                    }
+                }
+            }
+            "pet_next_carousel" => {
+                let _ = app.emit("pet://carousel-step", 1i32);
+            }
+            "pet_open_carousel_settings" => open_pet_carousel_settings(app.clone()),
+            "pet_toggle_display_mode" => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    if let Ok(mut s) = state.storage.get_settings() {
+                        s.quota_display_mode = if s.quota_display_mode == "used" {
+                            "remaining".to_string()
+                        } else {
+                            "used".to_string()
+                        };
+                        let _ = state.storage.save_settings(&s);
+                        let _ = app.emit("settings://updated", &s);
+                        state.bridge_hub.publish("settings-updated", &s);
+                        broadcast_state_updates(app, &state.storage, &[]);
+                    }
+                }
+            }
+            "pet_toggle_always_on_top" => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    if let Ok(mut s) = state.storage.get_settings() {
+                        s.pet_always_on_top = !s.pet_always_on_top;
+                        let _ = state.storage.save_settings(&s);
+                        if let Some(pet) = app.get_webview_window("pet") {
+                            let _ = pet.set_always_on_top(s.pet_always_on_top);
+                        }
+                        let _ = app.emit("settings://updated", &s);
+                    }
+                }
+            }
+            "pet_hide" => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    let _ = toggle_pet_window(app.clone(), state);
+                }
+            }
+            _ => {}
+        })
         .invoke_handler(tauri::generate_handler![
             get_provider_registry,
             list_accounts,
@@ -1375,6 +1519,7 @@ pub fn run() {
             toggle_pet_window,
             show_main_window,
             open_pet_carousel_settings,
+            show_pet_context_menu,
             set_pet_ignore_cursor,
             list_live2d_models,
             import_live2d_model_cmd,

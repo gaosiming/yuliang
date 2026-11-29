@@ -2,17 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import {
-  ChevronLeft,
-  ChevronRight,
-  EyeOff,
-  LayoutDashboard,
-  ListFilter,
-  Pause,
-  Play,
-  RefreshCw,
-  Sparkles,
-} from "lucide-react";
+import { ChevronLeft, ChevronRight, ListFilter, Pause, Play } from "lucide-react";
 import * as PIXI from "pixi.js";
 import {
   api,
@@ -57,7 +47,7 @@ declare global {
 const DEFAULT_PET_STATE: PetStatePayload = {
   mood: "happy",
   headline: "余粮守护中",
-  subtext: "双击我打开大模型账号总览",
+  subtext: "双击打开总览 · 右键打开菜单",
   lowestAccountLabel: null,
   lowestPct: null,
   nextResetLabel: null,
@@ -87,7 +77,6 @@ export const PetApp: React.FC = () => {
   const [accounts, setAccounts] = useState<AccountRecord[]>([]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [activeAlert, setActiveAlert] = useState<PetAlertEvent | null>(null);
-  const [hovered, setHovered] = useState(false);
   const [tickerHovered, setTickerHovered] = useState(false);
   const [carouselPaused, setCarouselPaused] = useState(false);
   const [carouselIndex, setCarouselIndex] = useState(0);
@@ -95,7 +84,6 @@ export const PetApp: React.FC = () => {
   const [activeModel, setActiveModel] = useState<Live2DModelInfo | null>(null);
   const [activePack, setActivePack] = useState<CustomPetPackManifest | null>(null);
   const [live2dLoaded, setLive2dLoaded] = useState(false);
-  const [live2dNotice, setLive2dNotice] = useState<string | null>(null);
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const alertTimerRef = useRef<number | null>(null);
 
@@ -144,6 +132,10 @@ export const PetApp: React.FC = () => {
         if (alertTimerRef.current) window.clearTimeout(alertTimerRef.current);
         alertTimerRef.current = window.setTimeout(() => setActiveAlert(null), 9000);
       }),
+      listen<number>("pet://carousel-step", (e) => {
+        const delta = typeof e.payload === "number" ? e.payload : 1;
+        setCarouselIndex((prev) => prev + delta);
+      }),
       listen<Live2DModelInfo>("pet://model-changed", (e) => {
         setActiveModel(e.payload);
         api.getActivePetPack().then(setActivePack).catch(() => {});
@@ -166,7 +158,8 @@ export const PetApp: React.FC = () => {
   // Build ordered rotating quota list based on user's carousel configuration ("all" vs "custom")
   const carouselEnabled = settings ? settings.petCarouselEnabled : true;
   const carouselMode = settings?.petCarouselMode || "all";
-  const quotaDisplayMode: QuotaDisplayMode = settings?.quotaDisplayMode === "used" ? "used" : "remaining";
+  const quotaDisplayMode: QuotaDisplayMode =
+    settings?.quotaDisplayMode === "used" ? "used" : "remaining";
   const carouselIntervalMs = Math.max(2, settings?.petCarouselIntervalSeconds || 4) * 1000;
 
   const carouselAccounts = useMemo(() => {
@@ -181,14 +174,11 @@ export const PetApp: React.FC = () => {
     return enabledAccs;
   }, [accounts, carouselMode, settings?.petCarouselAccountIds]);
 
-  // Clamp carousel index whenever the list shrinks
-  useEffect(() => {
-    if (carouselAccounts.length === 0) {
-      setCarouselIndex(0);
-    } else if (carouselIndex >= carouselAccounts.length) {
-      setCarouselIndex(0);
-    }
-  }, [carouselAccounts.length, carouselIndex]);
+  const normalizedCarouselIndex =
+    carouselAccounts.length > 0
+      ? ((carouselIndex % carouselAccounts.length) + carouselAccounts.length) %
+        carouselAccounts.length
+      : 0;
 
   // Auto-rotate timer (pauses cleanly while hovering the ticker or manually paused)
   useEffect(() => {
@@ -202,19 +192,19 @@ export const PetApp: React.FC = () => {
   }, [carouselEnabled, carouselAccounts.length, carouselPaused, tickerHovered, carouselIntervalMs]);
 
   const currentCarouselAccount =
-    carouselAccounts.length > 0
-      ? carouselAccounts[carouselIndex % carouselAccounts.length]
-      : null;
+    carouselAccounts.length > 0 ? carouselAccounts[normalizedCarouselIndex] : null;
 
   const stepCarousel = (delta: number) => {
     if (carouselAccounts.length <= 1) return;
     setCarouselIndex(
-      (prev) => (prev + delta + carouselAccounts.length) % carouselAccounts.length
+      (prev) =>
+        (((prev + delta) % carouselAccounts.length) + carouselAccounts.length) %
+        carouselAccounts.length
     );
   };
 
   const handleTickerWheel = (e: React.WheelEvent) => {
-    if (carouselAccounts.length <= 1) return;
+    if (!carouselEnabled || carouselAccounts.length <= 1) return;
     e.preventDefault();
     stepCarousel(e.deltaY > 0 ? 1 : -1);
   };
@@ -223,7 +213,6 @@ export const PetApp: React.FC = () => {
   // skipping when the active model is a generated Custom Asset Pet Pack.
   useEffect(() => {
     setLive2dLoaded(false);
-    setLive2dNotice(null);
     if (!activeModel || activeModel.cubismVersion === "custom_pack" || !canvasHostRef.current) {
       return;
     }
@@ -233,34 +222,33 @@ export const PetApp: React.FC = () => {
 
     const mountLive2D = async () => {
       if (!window.PIXI?.live2d?.Live2DModel) {
-        setLive2dNotice(
-          `已加载模型清单「${activeModel.name}」(${activeModel.cubismVersion})，当前使用内置守护形象渲染`
-        );
         return;
       }
       try {
-        const assetUrl = convertFileSrc(activeModel.modelJsonPath);
         app = new PIXI.Application({
           width: 190,
-          height: 170,
+          height: 190,
           backgroundAlpha: 0,
           antialias: true,
         });
-        if (cancelled || !canvasHostRef.current) return;
+        if (!canvasHostRef.current || cancelled) return;
         canvasHostRef.current.innerHTML = "";
         canvasHostRef.current.appendChild(app.view as HTMLCanvasElement);
 
-        const model = await window.PIXI.live2d.Live2DModel.from(assetUrl);
-        if (cancelled) return;
-        const scale = Math.min(176 / Math.max(model.width, 1), 160 / Math.max(model.height, 1));
+        const src = isTauriRuntime()
+          ? convertFileSrc(activeModel.modelJsonPath)
+          : activeModel.modelJsonPath;
+        const model = await window.PIXI.live2d.Live2DModel.from(src);
+        if (cancelled || !app) return;
+
+        const scale = Math.min(180 / Math.max(model.width, 1), 180 / Math.max(model.height, 1));
         model.scale.set(scale);
-        model.x = 95;
-        model.y = 85;
-        model.anchor?.set(0.5, 0.5);
+        model.x = 95 - (model.width * scale) / 2;
+        model.y = 95 - (model.height * scale) / 2;
         app.stage.addChild(model);
         setLive2dLoaded(true);
       } catch {
-        setLive2dNotice(`模型「${activeModel.name}」加载回退至内置形象`);
+        setLive2dLoaded(false);
       }
     };
 
@@ -271,15 +259,10 @@ export const PetApp: React.FC = () => {
     };
   }, [activeModel]);
 
-  const handleMouseEnterBody = () => {
-    setHovered(true);
+  const handleMouseEnterInteractive = () => {
     if (isTauriRuntime()) {
       api.setPetIgnoreCursor(false).catch(() => {});
     }
-  };
-
-  const handleMouseLeaveBody = () => {
-    setHovered(false);
   };
 
   const handleStartDrag = async (e: React.MouseEvent) => {
@@ -306,107 +289,37 @@ export const PetApp: React.FC = () => {
     }
   };
 
-  const handleQuickRefresh = (e: React.MouseEvent) => {
+  const handleContextMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
     e.stopPropagation();
     if (isTauriRuntime()) {
-      api.refreshAllAccounts().catch(() => {});
-    }
-  };
-
-  const handleHidePet = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (isTauriRuntime()) {
-      api.togglePetWindow().catch(() => {});
+      api.showPetContextMenu().catch(() => {});
     }
   };
 
   const effectiveMood: PetMood = activeAlert?.mood || petState.mood;
-
-  const customLineForMood = activePack
-    ? effectiveMood === "alert"
-      ? activePack.lines.alert
-      : effectiveMood === "sleepy"
-      ? activePack.lines.sleepy
-      : effectiveMood === "celebrate"
-      ? activePack.lines.celebrate
-      : effectiveMood === "offline"
-      ? activePack.lines.offline
-      : activePack.lines.happy
-    : null;
+  const showBottomArea =
+    carouselEnabled &&
+    (Boolean(currentCarouselAccount) || (carouselMode === "custom" && accounts.length > 0));
 
   return (
-    <div className="w-[280px] h-[340px] bg-transparent flex flex-col items-center justify-end pb-1.5 px-2 relative">
-      {/* Floating Speech Bubble (Alerts or Hover Status) */}
-      {(activeAlert || hovered) && (
-        <div
-          onMouseEnter={handleMouseEnterBody}
-          onMouseLeave={handleMouseLeaveBody}
-          className="animate-bubble-in absolute top-1.5 left-2 right-2 z-20 rounded-2xl border border-slate-700/80 bg-slate-900/92 backdrop-blur-md px-3 py-2 shadow-xl text-left pointer-events-auto"
-        >
-          {activeAlert ? (
-            <div className="space-y-0.5">
-              <div className="text-xs font-semibold text-amber-300 flex items-center justify-between gap-1">
-                <span className="truncate">{activeAlert.title}</span>
-                <button
-                  onClick={() => setActiveAlert(null)}
-                  className="text-[10px] text-slate-400 hover:text-white"
-                >
-                  ✕
-                </button>
-              </div>
-              <p className="text-[11px] text-slate-200 leading-relaxed">{activeAlert.message}</p>
-            </div>
-          ) : (
-            <div className="space-y-1">
-              <div className="text-xs font-semibold text-white truncate">
-                {customLineForMood || petState.headline}
-              </div>
-              <div className="text-[11px] text-slate-300 truncate">{petState.subtext}</div>
-              {live2dNotice && (
-                <div className="text-[10px] text-cyan-300/90 truncate">{live2dNotice}</div>
-              )}
-              <div className="flex items-center gap-1 pt-0.5">
-                <button
-                  onClick={handleOpenDashboard}
-                  className="flex-1 inline-flex items-center justify-center gap-1 py-1 rounded-lg bg-indigo-600/90 hover:bg-indigo-500 text-[10px] font-medium text-white"
-                >
-                  <LayoutDashboard className="w-3 h-3" /> 总览
-                </button>
-                <button
-                  onClick={handleOpenCarouselConfig}
-                  className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-cyan-600/80 text-[10px] text-cyan-300 hover:text-white inline-flex items-center gap-0.5"
-                  title="配置滚动额度列表"
-                >
-                  <ListFilter className="w-3 h-3" /> 轮播
-                </button>
-                <button
-                  onClick={handleQuickRefresh}
-                  className="px-1.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-200"
-                  title="刷新额度"
-                >
-                  <RefreshCw className="w-3 h-3" />
-                </button>
-                <button
-                  onClick={handleHidePet}
-                  className="px-1.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300"
-                  title="隐藏桌宠"
-                >
-                  <EyeOff className="w-3 h-3" />
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
+    <div
+      onContextMenu={handleContextMenu}
+      className={`w-[280px] h-[340px] bg-transparent flex flex-col items-center px-2 relative ${
+        showBottomArea ? "justify-end pb-2" : "justify-center"
+      }`}
+    >
       {/* Interactive Live2D / Custom Asset Pack / Mascot Body */}
       <div
-        onMouseEnter={handleMouseEnterBody}
-        onMouseLeave={handleMouseLeaveBody}
+        onMouseEnter={handleMouseEnterInteractive}
         onMouseDown={handleStartDrag}
         onDoubleClick={handleOpenDashboard}
-        className="relative w-[224px] h-[196px] -mb-3 flex items-center justify-center overflow-visible cursor-grab active:cursor-grabbing shrink-0"
-        title="拖拽移动 · 双击打开余粮总览"
+        onWheel={handleTickerWheel}
+        onContextMenu={handleContextMenu}
+        className={`relative w-[224px] h-[204px] flex items-center justify-center overflow-visible cursor-grab active:cursor-grabbing shrink-0 ${
+          showBottomArea ? "-mb-3" : ""
+        }`}
+        title="左键拖拽 · 双击打开总览 · 滚轮切换额度 · 右键打开菜单"
       >
         {/* Custom Live2D PixiJS Host */}
         <div
@@ -427,20 +340,22 @@ export const PetApp: React.FC = () => {
         )}
       </div>
 
-      {/* Live2D Quota Carousel Ticker (or compact fallback pill) */}
+      {/* Optional Bottom Quota Carousel Area (toggleable via right-click context menu) */}
       {carouselEnabled && currentCarouselAccount ? (
         <div
           onMouseEnter={() => {
             setTickerHovered(true);
-            if (isTauriRuntime()) api.setPetIgnoreCursor(false).catch(() => {});
+            handleMouseEnterInteractive();
           }}
           onMouseLeave={() => setTickerHovered(false)}
           onWheel={handleTickerWheel}
+          onContextMenu={handleContextMenu}
+          onDoubleClick={handleOpenDashboard}
           className="relative z-10 w-[260px] rounded-2xl bg-slate-900/92 border border-slate-700/80 backdrop-blur-md shadow-xl px-2.5 py-1.5 pointer-events-auto select-none"
-          title="滚轮或左右箭头切换账号 · 悬停自动暂停轮播"
+          title="滚轮切换账号 · 双击打开总览 · 右键隐藏或设置"
         >
           <div
-            key={`${currentCarouselAccount.id}-${carouselIndex}`}
+            key={`${currentCarouselAccount.id}-${normalizedCarouselIndex}`}
             className="animate-ticker-in space-y-1"
           >
             {/* Row 1: Health dot + Account label + Live quota figure */}
@@ -559,7 +474,7 @@ export const PetApp: React.FC = () => {
                           setCarouselIndex(idx);
                         }}
                         className={`h-1.5 rounded-full transition-all ${
-                          idx === carouselIndex % carouselAccounts.length
+                          idx === normalizedCarouselIndex
                             ? "w-3 bg-cyan-400"
                             : "w-1.5 bg-slate-600 hover:bg-slate-400"
                         }`}
@@ -570,7 +485,7 @@ export const PetApp: React.FC = () => {
                 ) : (
                   carouselAccounts.length > 1 && (
                     <span className="text-[9px] font-mono text-slate-400 px-0.5">
-                      {(carouselIndex % carouselAccounts.length) + 1}/{carouselAccounts.length}
+                      {normalizedCarouselIndex + 1}/{carouselAccounts.length}
                     </span>
                   )
                 )}
@@ -587,34 +502,16 @@ export const PetApp: React.FC = () => {
             </div>
           </div>
         </div>
-      ) : (
-        /* Compact Fallback Status Pill Under Pet */
+      ) : carouselEnabled && carouselMode === "custom" && accounts.length > 0 ? (
         <button
           type="button"
-          onClick={
-            carouselEnabled && carouselMode === "custom" && accounts.length > 0
-              ? handleOpenCarouselConfig
-              : handleOpenDashboard
-          }
-          className="px-2.5 py-0.5 rounded-full bg-slate-900/90 border border-slate-700/80 shadow-lg flex items-center gap-1.5 text-[10px] text-slate-200 hover:border-cyan-500/60 transition pointer-events-auto"
+          onClick={handleOpenCarouselConfig}
+          onContextMenu={handleContextMenu}
+          className="relative z-10 px-2.5 py-1 rounded-full bg-slate-900/90 border border-slate-700/80 shadow-lg text-[10px] text-slate-200 hover:border-cyan-500/60 transition pointer-events-auto"
         >
-          <MoodDot mood={effectiveMood} />
-          <span className="font-medium max-w-[165px] truncate">
-            {carouselEnabled && carouselMode === "custom" && accounts.length > 0
-              ? "未选轮播账号 · 点击配置"
-              : petState.lowestPct !== null
-              ? quotaDisplayMode === "used"
-                ? `最高用 ${Math.max(0, Math.min(100, 100 - petState.lowestPct)).toFixed(0)}%`
-                : `最低 ${petState.lowestPct.toFixed(0)}%`
-              : activePack
-              ? activePack.name
-              : activeModel
-              ? activeModel.name
-              : "余粮"}
-          </span>
-          {(activeModel || activePack) && <Sparkles className="w-2.5 h-2.5 text-cyan-400" />}
+          未选轮播账号 · 点击配置
         </button>
-      )}
+      ) : null}
     </div>
   );
 };
@@ -689,20 +586,6 @@ const CustomPackRenderer: React.FC<{ pack: CustomPetPackManifest; mood: PetMood 
       />
     </div>
   );
-};
-
-const MoodDot: React.FC<{ mood: PetMood }> = ({ mood }) => {
-  const color =
-    mood === "alert"
-      ? "bg-rose-500 animate-pulse"
-      : mood === "sleepy"
-      ? "bg-amber-400"
-      : mood === "celebrate"
-      ? "bg-cyan-400 animate-ping"
-      : mood === "offline"
-      ? "bg-slate-400"
-      : "bg-emerald-400";
-  return <span className={`w-2 h-2 rounded-full ${color}`} />;
 };
 
 export default PetApp;
