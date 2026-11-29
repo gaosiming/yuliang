@@ -940,19 +940,30 @@ pub fn execute_safe_next_action(
                 } else {
                     "-a"
                 };
-                let _ = Command::new("open").arg(flag).arg(target).spawn();
+                match Command::new("/usr/bin/open").arg(flag).arg(target).output() {
+                    Ok(out) if out.status.success() => format!("activate_app:{target}"),
+                    Ok(out) => {
+                        let stderr = String::from_utf8_lossy(&out.stderr);
+                        let reason = stderr.lines().next().unwrap_or("app_not_found").trim();
+                        format!("failed:activate_app:{target} ({reason})")
+                    }
+                    Err(e) => format!("failed:activate_app:{target} ({e})"),
+                }
             }
             #[cfg(target_os = "linux")]
             {
-                let _ = Command::new("wmctrl").arg("-a").arg(target).spawn();
+                match Command::new("wmctrl").arg("-a").arg(target).spawn() {
+                    Ok(_) => format!("activate_app:{target}"),
+                    Err(e) => format!("failed:activate_app:{target} ({e})"),
+                }
             }
             #[cfg(target_os = "windows")]
             {
-                let _ = Command::new("cmd")
-                    .args(["/C", "start", "", target])
-                    .spawn();
+                match Command::new("cmd").args(["/C", "start", "", target]).spawn() {
+                    Ok(_) => format!("activate_app:{target}"),
+                    Err(e) => format!("failed:activate_app:{target} ({e})"),
+                }
             }
-            format!("activate_app:{target}")
         }
         "open_url" => {
             let Some(url) = next.target.as_deref() else {
@@ -968,17 +979,34 @@ pub fn execute_safe_next_action(
             }
             #[cfg(target_os = "macos")]
             {
-                let _ = Command::new("open").arg(url).spawn();
+                match Command::new("/usr/bin/open").arg(url).output() {
+                    Ok(out) if out.status.success() => format!("open_url:{url}"),
+                    Ok(out) => {
+                        let stderr = String::from_utf8_lossy(&out.stderr);
+                        let reason = stderr
+                            .lines()
+                            .next()
+                            .unwrap_or("no_handler_for_scheme")
+                            .trim();
+                        format!("failed:open_url:{url} ({reason})")
+                    }
+                    Err(e) => format!("failed:open_url:{url} ({e})"),
+                }
             }
             #[cfg(target_os = "linux")]
             {
-                let _ = Command::new("xdg-open").arg(url).spawn();
+                match Command::new("xdg-open").arg(url).spawn() {
+                    Ok(_) => format!("open_url:{url}"),
+                    Err(e) => format!("failed:open_url:{url} ({e})"),
+                }
             }
             #[cfg(target_os = "windows")]
             {
-                let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+                match Command::new("cmd").args(["/C", "start", "", url]).spawn() {
+                    Ok(_) => format!("open_url:{url}"),
+                    Err(e) => format!("failed:open_url:{url} ({e})"),
+                }
             }
-            format!("open_url:{url}")
         }
         _ => "noop".to_string(),
     }

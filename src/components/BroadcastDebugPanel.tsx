@@ -231,10 +231,92 @@ export const BroadcastDebugPanel: React.FC<BroadcastDebugPanelProps> = ({
         token: issued.token,
       });
       setBearerToken(issued.token);
+      // Keep default demo button & bubble target aligned with the newly issued app's allowlist
+      const firstApp = issued.app.allowedApps[0] || "";
+      const firstScheme = issued.app.allowedSchemes[0] || "https";
+      if (firstApp) {
+        setBubbleClickKind("activate_app");
+        setBubbleClickTarget(firstApp);
+        setBubbleClickLabel(`点击唤起 ${issued.app.name}`);
+      } else {
+        setBubbleClickKind("open_url");
+        setBubbleClickTarget(
+          firstScheme === "https"
+            ? "https://github.com/gaosiming/yuliang"
+            : `${firstScheme}://open`
+        );
+        setBubbleClickLabel("点击打开链接");
+      }
+      setOptions([
+        firstApp
+          ? {
+              id: "approve_apply",
+              label: `同意并唤起 ${issued.app.name}`,
+              style: "primary",
+              petAction: "boost",
+              nextAction: {
+                kind: "activate_app",
+                target: firstApp,
+                label: `唤起 ${issued.app.name}`,
+              },
+            }
+          : {
+              id: "open_demo_url",
+              label: "打开演示网页",
+              style: "primary",
+              petAction: "boost",
+              nextAction: {
+                kind: "open_url",
+                target: "https://github.com/gaosiming/yuliang",
+                label: "打开演示网页",
+              },
+            },
+        {
+          id: "open_demo_link",
+          label: "跳转网页 Demo",
+          style: "default",
+          petAction: "wave",
+          nextAction: {
+            kind: "open_url",
+            target: "https://github.com/gaosiming/yuliang",
+            label: "打开余粮仓库",
+          },
+        },
+        {
+          id: "reject",
+          label: "暂不执行",
+          style: "danger",
+          petAction: "shield_alert",
+          nextAction: { kind: "callback_only" },
+        },
+      ]);
       await refreshAppsAndHistory();
-      flashToast(`已为「${issued.app.name}」签发新 Bearer Token 并自动填入发包器`);
+      flashToast(`已为「${issued.app.name}」签发新 Bearer Token 并自动同步演示按钮`);
     } catch (e) {
       flashToast(`签发失败：${String(e)}`);
+    }
+  };
+
+  const handleBubbleClickKindChange = (nextKind: string) => {
+    setBubbleClickKind(nextKind);
+    if (nextKind === "open_url") {
+      if (!bubbleClickTarget.includes("://")) {
+        setBubbleClickTarget("https://github.com/gaosiming/yuliang");
+      }
+      if (!bubbleClickLabel || bubbleClickLabel.includes("唤起")) {
+        setBubbleClickLabel("点击打开演示链接");
+      }
+    } else if (nextKind === "activate_app") {
+      if (bubbleClickTarget.includes("://") || !bubbleClickTarget.trim()) {
+        setBubbleClickTarget(newApps.split(",")[0]?.trim() || "Termexo");
+      }
+      if (!bubbleClickLabel || bubbleClickLabel.includes("链接")) {
+        setBubbleClickLabel(`点击唤起 ${newAppName.trim() || "Termexo"}`);
+      }
+    } else if (nextKind === "open_yuliang") {
+      setBubbleClickLabel("点击打开余粮主面板");
+    } else if (nextKind === "callback_only") {
+      setBubbleClickLabel("点击回传确认");
     }
   };
 
@@ -801,7 +883,7 @@ export const BroadcastDebugPanel: React.FC<BroadcastDebugPanelProps> = ({
               <div className="grid grid-cols-3 gap-1.5 text-[11px]">
                 <select
                   value={bubbleClickKind}
-                  onChange={(e) => setBubbleClickKind(e.target.value)}
+                  onChange={(e) => handleBubbleClickKindChange(e.target.value)}
                   className="px-2 py-1 rounded bg-slate-900 border border-slate-700 text-slate-100"
                 >
                   <option value="activate_app">唤起应用 (activate_app)</option>
@@ -814,7 +896,11 @@ export const BroadcastDebugPanel: React.FC<BroadcastDebugPanelProps> = ({
                   value={bubbleClickTarget}
                   onChange={(e) => setBubbleClickTarget(e.target.value)}
                   disabled={bubbleClickKind !== "activate_app" && bubbleClickKind !== "open_url"}
-                  placeholder="Termexo 或 termexo://..."
+                  placeholder={
+                    bubbleClickKind === "open_url"
+                      ? "https://... 或 termexo://..."
+                      : "应用名如 Termexo"
+                  }
                   className="px-2 py-1 rounded bg-slate-900 border border-slate-700 text-slate-100 disabled:opacity-40"
                 />
                 <input
@@ -825,6 +911,34 @@ export const BroadcastDebugPanel: React.FC<BroadcastDebugPanelProps> = ({
                   className="px-2 py-1 rounded bg-slate-900 border border-slate-700 text-slate-100 disabled:opacity-40"
                 />
               </div>
+
+              {bubbleClickKind === "open_url" && (
+                <div className="flex items-center gap-1.5 flex-wrap pt-0.5 text-[10px]">
+                  <span className="text-slate-500">快捷测试链接:</span>
+                  {[
+                    ["https://github.com/gaosiming/yuliang", "HTTPS 网页"],
+                    [`${baseUrl}/api/v1/health`, "本机服务状态页"],
+                    ["termexo://session/demo", "termexo:// 协议"],
+                    ["vscode://", "vscode:// 协议"],
+                  ].map(([url, chipLabel]) => (
+                    <button
+                      key={url}
+                      type="button"
+                      onClick={() => {
+                        setBubbleClickTarget(url);
+                        setBubbleClickLabel(`点击打开 ${chipLabel}`);
+                      }}
+                      className={`px-1.5 py-0.5 rounded border transition ${
+                        bubbleClickTarget === url
+                          ? "border-cyan-400/60 bg-cyan-500/20 text-cyan-200"
+                          : "border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      {chipLabel}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Interactive Action Buttons Preview */}
@@ -853,6 +967,16 @@ export const BroadcastDebugPanel: React.FC<BroadcastDebugPanelProps> = ({
                             nextAction: { kind: "activate_app", target: "Termexo" },
                           },
                           {
+                            id: "open_demo_link",
+                            label: "跳转网页 Demo",
+                            style: "default",
+                            petAction: "wave",
+                            nextAction: {
+                              kind: "open_url",
+                              target: "https://github.com/gaosiming/yuliang",
+                            },
+                          },
+                          {
                             id: "reject",
                             label: "暂不执行",
                             style: "danger",
@@ -878,6 +1002,12 @@ export const BroadcastDebugPanel: React.FC<BroadcastDebugPanelProps> = ({
               <Zap className="w-4 h-4" />
               发送真实广播到桌面桌宠 + 等待交互回执 (/wait)
             </button>
+
+            {httpLog && httpLog.status !== 200 && httpLog.status !== 201 && httpLog.status !== 202 && (
+              <div className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-[11px] text-rose-200">
+                <strong>HTTP {httpLog.status}</strong>：{httpLog.label} — 请核对目标链接/应用白名单或左下角详细回包
+              </div>
+            )}
 
             {waitingId && (
               <div className="text-[11px] text-cyan-300 flex items-center gap-1.5 animate-pulse">
