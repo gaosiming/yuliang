@@ -439,6 +439,8 @@ pub struct AppSettings {
     pub pet_carousel_account_ids: Vec<String>,
     #[serde(default = "default_pet_carousel_interval_seconds")]
     pub pet_carousel_interval_seconds: u32,
+    #[serde(default = "default_quota_display_mode")]
+    pub quota_display_mode: String, // "remaining" | "used"
 }
 
 fn default_bridge_enabled() -> bool {
@@ -463,6 +465,10 @@ fn default_pet_carousel_mode() -> String {
 
 fn default_pet_carousel_interval_seconds() -> u32 {
     4
+}
+
+fn default_quota_display_mode() -> String {
+    "remaining".to_string()
 }
 
 impl Default for AppSettings {
@@ -491,6 +497,7 @@ impl Default for AppSettings {
             pet_carousel_mode: "all".to_string(),
             pet_carousel_account_ids: Vec::new(),
             pet_carousel_interval_seconds: 4,
+            quota_display_mode: "remaining".to_string(),
         }
     }
 }
@@ -505,6 +512,10 @@ pub struct DashboardSummary {
     pub auth_error_count: usize,
     pub total_usd_equivalent: f64,
     pub total_cny_equivalent: f64,
+    #[serde(default)]
+    pub total_used_usd_equivalent: f64,
+    #[serde(default)]
+    pub total_used_cny_equivalent: f64,
     pub soonest_reset_account: Option<String>,
     pub soonest_reset_at: Option<String>,
     pub platform: String,

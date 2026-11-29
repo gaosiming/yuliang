@@ -357,6 +357,7 @@ async fn handle_connection(
                 "enabled": settings.pet_carousel_enabled,
                 "trayEnabled": settings.tray_carousel_enabled,
                 "mode": settings.pet_carousel_mode,
+                "displayMode": settings.quota_display_mode,
                 "intervalSeconds": settings.pet_carousel_interval_seconds.max(2),
                 "items": items
             })
@@ -628,6 +629,7 @@ const EMBED_PET_IFRAME_HTML: &str = r##"<!doctype html>
   let carouselItems = [];
   let carouselIdx = 0;
   let carouselTimer = null;
+  let displayMode = 'remaining';
   let hovered = false;
 
   function shortCd(iso) {
@@ -642,12 +644,28 @@ const EMBED_PET_IFRAME_HTML: &str = r##"<!doctype html>
   }
 
   function fmtVal(a) {
-    if (a.quotaMode === 'percentage' && a.remaining != null) return Math.round(a.remaining) + '%';
-    if (a.quotaMode === 'currency' && a.remaining != null) {
-      const s = a.currency === 'CNY' ? '¥' : a.currency === 'USD' ? '$' : '';
-      return s + Number(a.remaining).toFixed(1);
-    }
+    const usedMode = displayMode === 'used';
     if (a.quotaMode === 'unlimited_local') return (a.remaining || 0) + '模型';
+    if (a.quotaMode === 'percentage') {
+      const rem = a.remaining != null ? a.remaining : a.remainingPct;
+      if (usedMode) {
+        const u = rem != null ? Math.max(0, Math.min(100, 100 - rem)) : a.used;
+        return u != null ? '用' + Math.round(u) + '%' : '--';
+      }
+      return rem != null ? Math.round(rem) + '%' : '--';
+    }
+    if (a.quotaMode === 'currency') {
+      const s = a.currency === 'CNY' ? '¥' : a.currency === 'USD' ? '$' : '';
+      if (usedMode) {
+        const u = a.used != null ? a.used : (a.total != null && a.remaining != null ? Math.max(0, a.total - a.remaining) : null);
+        if (u != null) return '用' + s + Number(u).toFixed(1);
+        return a.remaining != null ? '剩' + s + Number(a.remaining).toFixed(1) : '--';
+      }
+      return a.remaining != null ? s + Number(a.remaining).toFixed(1) : (a.used != null ? '用' + s + Number(a.used).toFixed(1) : '--');
+    }
+    if (usedMode) {
+      return a.remainingPct != null ? '用' + Math.round(Math.max(0, Math.min(100, 100 - a.remainingPct))) + '%' : '--';
+    }
     return a.remainingPct != null ? Math.round(a.remainingPct) + '%' : '--';
   }
 
@@ -656,12 +674,22 @@ const EMBED_PET_IFRAME_HTML: &str = r##"<!doctype html>
     if (!w) {
       return '<div class="wchip none"><span>' + kind + '</span><span>无限</span></div>';
     }
-    const pct = w.remainingPct;
-    if (pct != null && pct <= 10) cls.push('crit');
-    else if (pct != null && pct <= 20) cls.push('warn');
-    const v = pct != null ? Math.round(pct) + '%' : (w.used != null ? '$' + Number(w.used).toFixed(1) : '--');
+    const usedMode = displayMode === 'used';
+    const remPct = w.remainingPct;
+    const usedPct = remPct != null ? Math.max(0, Math.min(100, 100 - remPct)) : null;
+    if (remPct != null && remPct <= 10) cls.push('crit');
+    else if (remPct != null && remPct <= 20) cls.push('warn');
+    let v = '--';
+    if (usedMode) {
+      if (usedPct != null) v = '用' + Math.round(usedPct) + '%';
+      else if (w.used != null) v = '用$' + Number(w.used).toFixed(1);
+    } else {
+      if (remPct != null) v = Math.round(remPct) + '%';
+      else if (w.used != null) v = '$' + Number(w.used).toFixed(1);
+    }
+    const barPct = usedMode ? usedPct : remPct;
     const cd = shortCd(w.resetAt);
-    const bar = pct != null ? '<span class="wbar" style="width:' + Math.max(4, Math.min(100, pct)) + '%"></span>' : '';
+    const bar = barPct != null ? '<span class="wbar" style="width:' + Math.max(4, Math.min(100, barPct)) + '%"></span>' : '';
     return '<div class="' + cls.join(' ') + '"><span>' + kind + ' ' + v + '</span><span>' + cd + '</span>' + bar + '</div>';
   }
 
@@ -686,6 +714,7 @@ const EMBED_PET_IFRAME_HTML: &str = r##"<!doctype html>
     fetch('/api/v1/carousel')
       .then((r) => r.json())
       .then((cfg) => {
+        displayMode = cfg.displayMode === 'used' ? 'used' : 'remaining';
         carouselItems = cfg.items || [];
         renderCarousel();
         if (carouselTimer) clearInterval(carouselTimer);
@@ -704,7 +733,13 @@ const EMBED_PET_IFRAME_HTML: &str = r##"<!doctype html>
 
   function applyState(s) {
     if (!carouselItems.length) {
-      label.textContent = s.lowestPct != null ? ('最低 ' + Math.round(s.lowestPct) + '%') : (s.headline || '余粮');
+      if (s.lowestPct != null) {
+        label.textContent = displayMode === 'used'
+          ? ('最高用 ' + Math.round(Math.max(0, Math.min(100, 100 - s.lowestPct))) + '%')
+          : ('最低 ' + Math.round(s.lowestPct) + '%');
+      } else {
+        label.textContent = s.headline || '余粮';
+      }
       const c = s.mood === 'alert' ? '#fb7185' : s.mood === 'sleepy' ? '#fbbf24' : s.mood === 'offline' ? '#94a3b8' : '#34d399';
       dot.style.background = c;
     }
@@ -726,6 +761,7 @@ const EMBED_PET_IFRAME_HTML: &str = r##"<!doctype html>
   const es = new EventSource('/api/v1/events');
   es.addEventListener('mood-update', (e) => applyState(JSON.parse(e.data)));
   es.addEventListener('accounts-updated', () => loadCarousel());
+  es.addEventListener('settings-updated', () => loadCarousel());
   es.addEventListener('alert', (e) => {
     const a = JSON.parse(e.data);
     showBubble(a.title, a.message, 8000);

@@ -281,6 +281,8 @@ export interface GeneratePetPackInput {
   lines: CustomPetLines | null;
 }
 
+export type QuotaDisplayMode = "remaining" | "used";
+
 export interface AppSettings {
   offlineMode: boolean;
   refreshIntervalMinutes: number;
@@ -305,6 +307,7 @@ export interface AppSettings {
   petCarouselMode: "all" | "custom";
   petCarouselAccountIds: string[];
   petCarouselIntervalSeconds: number;
+  quotaDisplayMode: QuotaDisplayMode;
 }
 
 export interface DashboardSummary {
@@ -315,6 +318,8 @@ export interface DashboardSummary {
   authErrorCount: number;
   totalUsdEquivalent: number;
   totalCnyEquivalent: number;
+  totalUsedUsdEquivalent: number;
+  totalUsedCnyEquivalent: number;
   soonestResetAccount: string | null;
   soonestResetAt: string | null;
   platform: string;

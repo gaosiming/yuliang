@@ -16,8 +16,9 @@ import {
 import * as PIXI from "pixi.js";
 import {
   api,
+  formatAccountCompactMetric,
   formatCountdown,
-  formatMoney,
+  getAccountUsedPct,
   isTauriRuntime,
   resolveDualQuotaWindows,
 } from "../api";
@@ -31,6 +32,7 @@ import type {
   PetAlertEvent,
   PetMood,
   PetStatePayload,
+  QuotaDisplayMode,
 } from "../types";
 
 declare global {
@@ -63,19 +65,6 @@ const DEFAULT_PET_STATE: PetStatePayload = {
   offlineMode: false,
   activeModelId: null,
 };
-
-function formatCompactQuota(acc: AccountRecord): string {
-  if (acc.quotaMode === "unlimited_local") {
-    return `${acc.remaining ?? 0} 模型`;
-  }
-  if (acc.quotaMode === "percentage") {
-    return acc.remaining !== null ? `${acc.remaining.toFixed(0)}%` : "--";
-  }
-  if (acc.quotaMode === "currency") {
-    return formatMoney(acc.remaining, acc.currency);
-  }
-  return acc.remaining !== null ? acc.remaining.toLocaleString() : "--";
-}
 
 function accountHealthColor(health: AccountRecord["health"]): { dot: string; bar: string; text: string } {
   switch (health) {
@@ -177,6 +166,7 @@ export const PetApp: React.FC = () => {
   // Build ordered rotating quota list based on user's carousel configuration ("all" vs "custom")
   const carouselEnabled = settings ? settings.petCarouselEnabled : true;
   const carouselMode = settings?.petCarouselMode || "all";
+  const quotaDisplayMode: QuotaDisplayMode = settings?.quotaDisplayMode === "used" ? "used" : "remaining";
   const carouselIntervalMs = Math.max(2, settings?.petCarouselIntervalSeconds || 4) * 1000;
 
   const carouselAccounts = useMemo(() => {
@@ -470,7 +460,7 @@ export const PetApp: React.FC = () => {
                   accountHealthColor(currentCarouselAccount.health).text
                 }`}
               >
-                {formatCompactQuota(currentCarouselAccount)}
+                {formatAccountCompactMetric(currentCarouselAccount, quotaDisplayMode)}
               </span>
             </div>
 
@@ -483,17 +473,22 @@ export const PetApp: React.FC = () => {
                     account={currentCarouselAccount}
                     nowMs={nowMs}
                     size="pet"
+                    displayMode={quotaDisplayMode}
                   />
                 );
               }
-              return currentCarouselAccount.remainingPct !== null ? (
+              const barPct =
+                quotaDisplayMode === "used"
+                  ? getAccountUsedPct(currentCarouselAccount)
+                  : currentCarouselAccount.remainingPct;
+              return barPct !== null ? (
                 <div className="h-1 w-full rounded-full bg-slate-800 overflow-hidden">
                   <div
                     className={`h-full rounded-full transition-all duration-300 ${
                       accountHealthColor(currentCarouselAccount.health).bar
                     }`}
                     style={{
-                      width: `${Math.max(3, Math.min(100, currentCarouselAccount.remainingPct))}%`,
+                      width: `${Math.max(3, Math.min(100, barPct))}%`,
                     }}
                   />
                 </div>
@@ -608,7 +603,9 @@ export const PetApp: React.FC = () => {
             {carouselEnabled && carouselMode === "custom" && accounts.length > 0
               ? "未选轮播账号 · 点击配置"
               : petState.lowestPct !== null
-              ? `最低 ${petState.lowestPct.toFixed(0)}%`
+              ? quotaDisplayMode === "used"
+                ? `最高用 ${Math.max(0, Math.min(100, 100 - petState.lowestPct)).toFixed(0)}%`
+                : `最低 ${petState.lowestPct.toFixed(0)}%`
               : activePack
               ? activePack.name
               : activeModel

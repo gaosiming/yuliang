@@ -28,8 +28,9 @@ import {
 } from "lucide-react";
 import {
   api,
+  formatAccountCompactMetric,
   formatCountdown,
-  formatMoney,
+  getAccountUsedPct,
   isTauriRuntime,
   resolveDualQuotaWindows,
 } from "./api";
@@ -48,6 +49,7 @@ import type {
   DashboardSummary,
   ProviderCategory,
   ProviderSpec,
+  QuotaDisplayMode,
 } from "./types";
 
 const CATEGORY_TABS: { id: "all" | ProviderCategory; label: string }[] = [
@@ -93,20 +95,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   petCarouselMode: "all",
   petCarouselAccountIds: [],
   petCarouselIntervalSeconds: 4,
+  quotaDisplayMode: "remaining",
 };
-
-function formatTopBarQuota(acc: AccountRecord): string {
-  if (acc.quotaMode === "unlimited_local") {
-    return `${acc.remaining ?? 0} 模型`;
-  }
-  if (acc.quotaMode === "percentage") {
-    return acc.remaining !== null ? `${acc.remaining.toFixed(0)}%` : "--";
-  }
-  if (acc.quotaMode === "currency") {
-    return formatMoney(acc.remaining, acc.currency);
-  }
-  return acc.remaining !== null ? acc.remaining.toLocaleString() : "--";
-}
 
 export const App: React.FC = () => {
   const [accounts, setAccounts] = useState<AccountRecord[]>([]);
@@ -238,11 +228,24 @@ export const App: React.FC = () => {
     setSettings((s) => ({ ...s, petVisible: visible }));
   };
 
+  const quotaDisplayMode: QuotaDisplayMode =
+    settings.quotaDisplayMode === "used" ? "used" : "remaining";
+
   const handleUpdateSettings = async (next: AppSettings) => {
     setSettings(next);
     if (isTauriRuntime()) {
       await api.updateSettings(next);
       await loadAll();
+    }
+  };
+
+  const handleChangeQuotaDisplayMode = async (mode: QuotaDisplayMode) => {
+    if (quotaDisplayMode === mode) return;
+    const next: AppSettings = { ...settings, quotaDisplayMode: mode };
+    setSettings(next);
+    if (isTauriRuntime()) {
+      await api.updateSettings(next);
+      setSummary(await api.getDashboardSummary());
     }
   };
 
@@ -522,9 +525,14 @@ export const App: React.FC = () => {
                         account={currentTopCarouselAccount}
                         nowMs={nowMs}
                         size="topbar"
+                        displayMode={quotaDisplayMode}
                       />
                     );
                   }
+                  const topBarPct =
+                    quotaDisplayMode === "used"
+                      ? getAccountUsedPct(currentTopCarouselAccount)
+                      : currentTopCarouselAccount.remainingPct;
                   return (
                     <>
                       <span
@@ -537,9 +545,9 @@ export const App: React.FC = () => {
                             : "text-emerald-300"
                         }`}
                       >
-                        {formatTopBarQuota(currentTopCarouselAccount)}
+                        {formatAccountCompactMetric(currentTopCarouselAccount, quotaDisplayMode)}
                       </span>
-                      {currentTopCarouselAccount.remainingPct !== null && (
+                      {topBarPct !== null && (
                         <div className="hidden md:flex items-center gap-1.5 w-24 shrink-0">
                           <div className="flex-1 h-1.5 rounded-full bg-slate-800 overflow-hidden">
                             <div
@@ -549,13 +557,12 @@ export const App: React.FC = () => {
                                   ? "bg-rose-500"
                                   : currentTopCarouselAccount.health === "warning"
                                   ? "bg-amber-400"
+                                  : quotaDisplayMode === "used"
+                                  ? "bg-cyan-500"
                                   : "bg-emerald-500"
                               }`}
                               style={{
-                                width: `${Math.max(
-                                  4,
-                                  Math.min(100, currentTopCarouselAccount.remainingPct)
-                                )}%`,
+                                width: `${Math.max(4, Math.min(100, topBarPct))}%`,
                               }}
                             />
                           </div>
@@ -653,16 +660,40 @@ export const App: React.FC = () => {
 
           <div className="rounded-2xl border border-slate-800/90 bg-slate-900/70 p-4">
             <div className="flex items-center justify-between text-xs text-slate-400">
-              <span>折合可用总余额</span>
-              <Globe className="w-4 h-4 text-emerald-400" />
+              <span>
+                {quotaDisplayMode === "used" ? "折合累计总用量" : "折合可用总余额"}
+              </span>
+              <Globe
+                className={`w-4 h-4 ${
+                  quotaDisplayMode === "used" ? "text-cyan-400" : "text-emerald-400"
+                }`}
+              />
             </div>
             <div className="mt-2 flex items-baseline gap-2">
-              <span className="text-2xl font-bold text-emerald-300">
-                ¥{(summary?.totalCnyEquivalent ?? 0).toFixed(2)}
+              <span
+                className={`text-2xl font-bold tabular-nums ${
+                  quotaDisplayMode === "used" ? "text-cyan-300" : "text-emerald-300"
+                }`}
+              >
+                ¥
+                {(quotaDisplayMode === "used"
+                  ? summary?.totalUsedCnyEquivalent ?? 0
+                  : summary?.totalCnyEquivalent ?? 0
+                ).toFixed(2)}
               </span>
-              <span className="text-xs text-slate-400">
-                (${(summary?.totalUsdEquivalent ?? 0).toFixed(2)})
+              <span className="text-xs text-slate-400 tabular-nums">
+                ($
+                {(quotaDisplayMode === "used"
+                  ? summary?.totalUsedUsdEquivalent ?? 0
+                  : summary?.totalUsdEquivalent ?? 0
+                ).toFixed(2)}
+                )
               </span>
+            </div>
+            <div className="text-[10px] text-slate-500 mt-1 tabular-nums">
+              {quotaDisplayMode === "used"
+                ? `剩余可用 ¥${(summary?.totalCnyEquivalent ?? 0).toFixed(2)}`
+                : `累计已用 ¥${(summary?.totalUsedCnyEquivalent ?? 0).toFixed(2)}`}
             </div>
           </div>
 
@@ -706,27 +737,60 @@ export const App: React.FC = () => {
 
         {/* View Switcher + Filters */}
         <section className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-1.5 bg-slate-900 p-1 rounded-xl border border-slate-800">
-            <button
-              onClick={() => setActiveView("accounts")}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition ${
-                activeView === "accounts"
-                  ? "bg-indigo-600 text-white"
-                  : "text-slate-400 hover:text-white"
-              }`}
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 bg-slate-900 p-1 rounded-xl border border-slate-800">
+              <button
+                onClick={() => setActiveView("accounts")}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition ${
+                  activeView === "accounts"
+                    ? "bg-indigo-600 text-white"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                我的账号 ({accounts.length})
+              </button>
+              <button
+                onClick={() => setActiveView("ecosystem")}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition ${
+                  activeView === "ecosystem"
+                    ? "bg-indigo-600 text-white"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                全市场模型生态库 ({providers.length})
+              </button>
+            </div>
+
+            {/* Quick Dual-Dimension Switcher: Balance / Remaining vs Usage / Consumed */}
+            <div
+              className="inline-flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800"
+              role="group"
+              aria-label="切换余量或用量展示维度"
+              title="切换全局展示维度（同步至账号卡片、顶部状态栏、Live2D 桌宠与外部嵌入组件）"
             >
-              我的账号 ({accounts.length})
-            </button>
-            <button
-              onClick={() => setActiveView("ecosystem")}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition ${
-                activeView === "ecosystem"
-                  ? "bg-indigo-600 text-white"
-                  : "text-slate-400 hover:text-white"
-              }`}
-            >
-              全市场模型生态库 ({providers.length})
-            </button>
+              <button
+                type="button"
+                onClick={() => handleChangeQuotaDisplayMode("remaining")}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition ${
+                  quotaDisplayMode === "remaining"
+                    ? "bg-emerald-600/90 text-white shadow-sm"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                余量视角
+              </button>
+              <button
+                type="button"
+                onClick={() => handleChangeQuotaDisplayMode("used")}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition ${
+                  quotaDisplayMode === "used"
+                    ? "bg-cyan-600/90 text-white shadow-sm"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                用量视角
+              </button>
+            </div>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
@@ -773,7 +837,9 @@ export const App: React.FC = () => {
                 >
                   <option value="urgency">按紧迫度排序</option>
                   <option value="reset">按最早重置排序</option>
-                  <option value="pct">按剩余比例排序</option>
+                  <option value="pct">
+                    {quotaDisplayMode === "used" ? "按已用比例排序" : "按剩余比例排序"}
+                  </option>
                   <option value="name">按名称排序</option>
                 </select>
               </>
@@ -876,7 +942,11 @@ export const App: React.FC = () => {
                       </div>
 
                       {/* Dual-Window (5h + 1w) Telemetry Panel */}
-                      <QuotaDualWindowPanel account={acc} nowMs={nowMs} />
+                      <QuotaDualWindowPanel
+                        account={acc}
+                        nowMs={nowMs}
+                        displayMode={quotaDisplayMode}
+                      />
 
                       {/* Masked Secret / Sync Metadata */}
                       {acc.maskedSecret && (

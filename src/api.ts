@@ -119,23 +119,123 @@ export function formatMoney(amount: number | null, currency: string): string {
   return `${sym}${amount.toFixed(2)}`;
 }
 
-export function formatWindowValue(w: QuotaWindow): string {
+export function getEffectiveUsedAmount(
+  used: number | null | undefined,
+  total: number | null | undefined,
+  remaining: number | null | undefined
+): number | null {
+  if (used !== null && used !== undefined && Number.isFinite(used)) return used;
+  if (
+    total !== null &&
+    total !== undefined &&
+    remaining !== null &&
+    remaining !== undefined &&
+    Number.isFinite(total) &&
+    Number.isFinite(remaining)
+  ) {
+    return Math.max(0, total - remaining);
+  }
+  return null;
+}
+
+export function getWindowUsedPct(w: QuotaWindow): number | null {
+  if (w.remainingPct !== null && w.remainingPct !== undefined) {
+    return Math.max(0, Math.min(100, 100 - w.remainingPct));
+  }
+  const effUsed = getEffectiveUsedAmount(w.used, w.total, w.remaining);
+  if (effUsed !== null && w.total !== null && w.total !== undefined && w.total > 0) {
+    return Math.max(0, Math.min(100, (effUsed / w.total) * 100));
+  }
+  return null;
+}
+
+export function getAccountUsedPct(acc: AccountRecord): number | null {
+  if (acc.remainingPct !== null && acc.remainingPct !== undefined) {
+    return Math.max(0, Math.min(100, 100 - acc.remainingPct));
+  }
+  const effUsed = getEffectiveUsedAmount(acc.used, acc.total, acc.remaining);
+  if (effUsed !== null && acc.total !== null && acc.total !== undefined && acc.total > 0) {
+    return Math.max(0, Math.min(100, (effUsed / acc.total) * 100));
+  }
+  return null;
+}
+
+export function formatWindowValue(
+  w: QuotaWindow,
+  displayMode: "remaining" | "used" = "remaining"
+): string {
+  const isCurrency = w.unit === "USD" || w.unit === "CNY" || w.unit === "EUR";
+  if (displayMode === "used") {
+    const usedPct = getWindowUsedPct(w);
+    if (usedPct !== null && w.unit === "%") {
+      return `${usedPct % 1 === 0 ? usedPct.toFixed(0) : usedPct.toFixed(1)}%`;
+    }
+    const effUsed = getEffectiveUsedAmount(w.used, w.total, w.remaining);
+    if (effUsed !== null) {
+      if (isCurrency) return formatMoney(effUsed, w.unit);
+      return `${effUsed.toLocaleString()}${w.unit === "%" ? "%" : ` ${w.unit}`}`;
+    }
+    if (usedPct !== null) {
+      return `${usedPct % 1 === 0 ? usedPct.toFixed(0) : usedPct.toFixed(1)}%`;
+    }
+    if (w.remaining !== null && w.remaining !== undefined) {
+      return isCurrency ? `剩 ${formatMoney(w.remaining, w.unit)}` : `剩 ${w.remaining.toLocaleString()}`;
+    }
+    return "--";
+  }
+
   if (w.remainingPct !== null && w.remainingPct !== undefined) {
     return `${w.remainingPct % 1 === 0 ? w.remainingPct.toFixed(0) : w.remainingPct.toFixed(1)}%`;
   }
   if (w.remaining !== null && w.remaining !== undefined) {
-    if (w.unit === "USD" || w.unit === "CNY" || w.unit === "EUR") {
+    if (isCurrency) {
       return formatMoney(w.remaining, w.unit);
     }
     return `${w.remaining.toLocaleString()}${w.unit === "%" ? "%" : ` ${w.unit}`}`;
   }
   if (w.used !== null && w.used !== undefined) {
-    if (w.unit === "USD" || w.unit === "CNY" || w.unit === "EUR") {
+    if (isCurrency) {
       return `已用 ${formatMoney(w.used, w.unit)}`;
     }
     return `已用 ${w.used.toLocaleString()}`;
   }
   return "--";
+}
+
+export function formatAccountCompactMetric(
+  acc: AccountRecord,
+  displayMode: "remaining" | "used" = "remaining",
+  withPrefix = true
+): string {
+  if (acc.quotaMode === "unlimited_local") {
+    return `${acc.remaining ?? 0} 模型`;
+  }
+  if (displayMode === "used") {
+    const pre = withPrefix ? "用 " : "";
+    if (acc.quotaMode === "percentage") {
+      const usedPct = getAccountUsedPct(acc);
+      return usedPct !== null ? `${pre}${usedPct.toFixed(0)}%` : "--";
+    }
+    const effUsed = getEffectiveUsedAmount(acc.used, acc.total, acc.remaining);
+    if (acc.quotaMode === "currency") {
+      if (effUsed !== null) return `${pre}${formatMoney(effUsed, acc.currency)}`;
+      if (acc.remaining !== null) return `剩 ${formatMoney(acc.remaining, acc.currency)}`;
+      return "--";
+    }
+    if (effUsed !== null) return `${pre}${effUsed.toLocaleString()}`;
+    if (acc.remaining !== null) return `剩 ${acc.remaining.toLocaleString()}`;
+    return "--";
+  }
+
+  if (acc.quotaMode === "percentage") {
+    return acc.remaining !== null ? `${acc.remaining.toFixed(0)}%` : "--";
+  }
+  if (acc.quotaMode === "currency") {
+    if (acc.remaining !== null) return formatMoney(acc.remaining, acc.currency);
+    if (acc.used !== null) return `已用 ${formatMoney(acc.used, acc.currency)}`;
+    return "--";
+  }
+  return acc.remaining !== null ? acc.remaining.toLocaleString() : "--";
 }
 
 export interface ResolvedDualWindows {

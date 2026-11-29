@@ -5,12 +5,18 @@ import {
   formatResetClock,
   formatShortCountdown,
   formatWindowValue,
+  getAccountUsedPct,
+  getEffectiveUsedAmount,
+  getWindowUsedPct,
   resolveDualQuotaWindows,
 } from "../api";
-import type { AccountRecord, QuotaWindow } from "../types";
+import type { AccountRecord, QuotaDisplayMode, QuotaWindow } from "../types";
 
 interface RingGaugeProps {
-  pct: number | null;
+  /** Arc fill percentage (0-100) for the active display dimension */
+  fillPct: number | null;
+  /** Remaining percentage (0-100) used to evaluate health severity consistently */
+  remainingPct: number | null;
   variant: "5h" | "1w";
   warnThreshold: number;
   unlimited?: boolean;
@@ -18,7 +24,8 @@ interface RingGaugeProps {
 }
 
 const RingGauge: React.FC<RingGaugeProps> = ({
-  pct,
+  fillPct,
+  remainingPct,
   variant,
   warnThreshold,
   unlimited = false,
@@ -32,8 +39,8 @@ const RingGauge: React.FC<RingGaugeProps> = ({
   const radius = (size - stroke) / 2;
   const circumference = 2 * Math.PI * radius;
 
-  const isCritical = pct !== null && pct <= Math.min(10, warnThreshold * 0.5);
-  const isWarning = pct !== null && !isCritical && pct <= warnThreshold;
+  const isCritical = remainingPct !== null && remainingPct <= Math.min(10, warnThreshold * 0.5);
+  const isWarning = remainingPct !== null && !isCritical && remainingPct <= warnThreshold;
 
   const [stopA, stopB] = isCritical
     ? ["#fb7185", "#e11d48"]
@@ -43,7 +50,7 @@ const RingGauge: React.FC<RingGaugeProps> = ({
     ? ["#22d3ee", "#34d399"]
     : ["#818cf8", "#38bdf8"];
 
-  const clamped = pct !== null ? Math.max(0, Math.min(100, pct)) : 0;
+  const clamped = fillPct !== null ? Math.max(0, Math.min(100, fillPct)) : 0;
   const dashOffset = circumference * (1 - clamped / 100);
 
   return (
@@ -63,11 +70,11 @@ const RingGauge: React.FC<RingGaugeProps> = ({
           fill="none"
           stroke="currentColor"
           strokeWidth={stroke}
-          strokeDasharray={unlimited || pct === null ? "3 3" : undefined}
+          strokeDasharray={unlimited || fillPct === null ? "3 3" : undefined}
           className={unlimited ? "text-slate-700/60" : "text-slate-800/90"}
         />
         {/* Active Progress Arc */}
-        {!unlimited && pct !== null && (
+        {!unlimited && fillPct !== null && (
           <circle
             cx={size / 2}
             cy={size / 2}
@@ -110,6 +117,7 @@ interface WindowTileProps {
   window: QuotaWindow | null;
   warnThreshold: number;
   nowMs: number;
+  displayMode: QuotaDisplayMode;
   fallbackHint: string;
   fallbackSub: string;
 }
@@ -119,16 +127,19 @@ const WindowBentoTile: React.FC<WindowTileProps> = ({
   window: win,
   warnThreshold,
   nowMs,
+  displayMode,
   fallbackHint,
   fallbackSub,
 }) => {
   const is5h = variant === "5h";
+  const isUsed = displayMode === "used";
 
   if (!win) {
     return (
       <div className="rounded-xl border border-dashed border-slate-800/90 bg-slate-950/45 p-2.5 flex items-center gap-2.5 min-w-0">
         <RingGauge
-          pct={null}
+          fillPct={null}
+          remainingPct={null}
           variant={variant}
           warnThreshold={warnThreshold}
           unlimited
@@ -150,9 +161,11 @@ const WindowBentoTile: React.FC<WindowTileProps> = ({
     );
   }
 
-  const pct = win.remainingPct;
-  const isCritical = pct !== null && pct <= Math.min(10, warnThreshold * 0.5);
-  const isWarning = pct !== null && !isCritical && pct <= warnThreshold;
+  const remPct = win.remainingPct;
+  const usedPct = getWindowUsedPct(win);
+  const fillPct = isUsed ? usedPct : remPct;
+  const isCritical = remPct !== null && remPct <= Math.min(10, warnThreshold * 0.5);
+  const isWarning = remPct !== null && !isCritical && remPct <= warnThreshold;
 
   const borderTone = isCritical
     ? "border-rose-500/45 bg-gradient-to-br from-rose-500/15 via-slate-950/85 to-slate-950/90"
@@ -164,14 +177,31 @@ const WindowBentoTile: React.FC<WindowTileProps> = ({
 
   const shortCd = formatShortCountdown(win.resetAt, nowMs);
   const clockStr = formatResetClock(win.resetAt, nowMs);
-  const ringText =
-    pct !== null
-      ? `${pct.toFixed(0)}%`
+
+  const ringText = isUsed
+    ? usedPct !== null
+      ? `${usedPct.toFixed(0)}%`
       : win.used !== null
       ? `$${win.used < 10 ? win.used.toFixed(1) : win.used.toFixed(0)}`
-      : "--";
+      : "--"
+    : remPct !== null
+    ? `${remPct.toFixed(0)}%`
+    : win.used !== null
+    ? `$${win.used < 10 ? win.used.toFixed(1) : win.used.toFixed(0)}`
+    : "--";
 
-  const mainValue = formatWindowValue(win);
+  const mainValue = formatWindowValue(win, displayMode);
+  const secondaryChip = isUsed
+    ? remPct !== null
+      ? `剩${remPct.toFixed(0)}%`
+      : win.remaining !== null
+      ? `剩${win.unit === "USD" || win.unit === "CNY" ? formatMoney(win.remaining, win.unit) : win.remaining}`
+      : null
+    : usedPct !== null
+    ? `用${usedPct.toFixed(0)}%`
+    : win.used !== null
+    ? `用${win.unit === "USD" || win.unit === "CNY" ? formatMoney(win.used, win.unit) : win.used}`
+    : null;
 
   return (
     <div
@@ -179,14 +209,15 @@ const WindowBentoTile: React.FC<WindowTileProps> = ({
       title={win.detail ? `${win.label} · ${win.detail}` : win.label}
     >
       <RingGauge
-        pct={pct}
+        fillPct={fillPct}
+        remainingPct={remPct}
         variant={variant}
         warnThreshold={warnThreshold}
         centerText={ringText}
       />
 
       <div className="min-w-0 flex-1 space-y-1">
-        {/* Window tag + value */}
+        {/* Window tag + opposite dimension micro-chip */}
         <div className="flex items-center justify-between gap-1">
           <span
             className={`inline-flex items-center gap-1 text-[10px] font-semibold tracking-wide ${
@@ -200,12 +231,10 @@ const WindowBentoTile: React.FC<WindowTileProps> = ({
             }`}
           >
             {is5h ? <Zap className="w-3 h-3 shrink-0" /> : <CalendarClock className="w-3 h-3 shrink-0" />}
-            {is5h ? "5h 瞬时" : "1w 周额"}
+            {is5h ? (isUsed ? "5h 用量" : "5h 余量") : isUsed ? "1w 用量" : "1w 余量"}
           </span>
-          {win.used !== null && pct !== null && (
-            <span className="text-[9px] text-slate-500 font-mono shrink-0">
-              用{(100 - pct).toFixed(0)}%
-            </span>
+          {secondaryChip && (
+            <span className="text-[9px] text-slate-400 font-mono shrink-0">{secondaryChip}</span>
           )}
         </div>
 
@@ -227,7 +256,11 @@ const WindowBentoTile: React.FC<WindowTileProps> = ({
             </span>
           ) : (
             <span className="text-slate-500 truncate">
-              {pct !== null && pct >= 99.5 ? "满血待机" : "待记录刷新"}
+              {remPct !== null && remPct >= 99.5
+                ? isUsed
+                  ? "暂未消耗"
+                  : "满血待机"
+                : "待记录刷新"}
             </span>
           )}
         </div>
@@ -236,25 +269,43 @@ const WindowBentoTile: React.FC<WindowTileProps> = ({
   );
 };
 
+function formatPoolChipText(raw: string, displayMode: QuotaDisplayMode): string {
+  if (displayMode !== "used" || raw.includes("已用") || raw.includes("用")) {
+    return raw;
+  }
+  return raw.replace(/(\d+(?:\.\d+)?)%/g, (_m, numStr: string) => {
+    const num = Number(numStr);
+    if (!Number.isFinite(num)) return `${numStr}%`;
+    const used = Math.max(0, Math.min(100, 100 - num));
+    return `用${used % 1 === 0 ? used.toFixed(0) : used.toFixed(1)}%`;
+  });
+}
+
 interface QuotaDualWindowPanelProps {
   account: AccountRecord;
   nowMs: number;
+  displayMode?: QuotaDisplayMode;
 }
 
 /**
  * Designed Dual-Window Quota Telemetry Panel for account cards.
+ * - Supports both `remaining` (余额/余量) and `used` (用量/已用) perspectives seamlessly.
  * - Always presents both 5h burst window & 1w weekly window with circular ring gauges,
  *   countdowns, and exact local refresh clock times.
- * - Gracefully handles accounts with only 5h, only 1w, both, or pure monetary balance / local models.
  */
 export const QuotaDualWindowPanel: React.FC<QuotaDualWindowPanelProps> = ({
   account,
   nowMs,
+  displayMode = "remaining",
 }) => {
+  const isUsed = displayMode === "used";
   const { fiveHour, weekly } = resolveDualQuotaWindows(account);
   const hasAnyWindow = Boolean(fiveHour || weekly);
 
-  const pct = account.remainingPct;
+  const remPct = account.remainingPct;
+  const usedPct = getAccountUsedPct(account);
+  const effUsed = getEffectiveUsedAmount(account.used, account.total, account.remaining);
+  const barPct = isUsed ? usedPct : remPct;
   const barColor =
     account.health === "auth_error" || account.health === "critical"
       ? "bg-rose-500"
@@ -262,9 +313,11 @@ export const QuotaDualWindowPanel: React.FC<QuotaDualWindowPanelProps> = ({
       ? "bg-amber-400"
       : account.health === "offline_cached"
       ? "bg-slate-500"
+      : isUsed
+      ? "bg-cyan-500"
       : "bg-emerald-500";
 
-  // Show top balance header when account is monetary/local/tokens OR doesn't have dual percentage windows
+  // Show top balance/usage hero when account is monetary/local/tokens OR doesn't have dual percentage windows
   const showBalanceHero =
     !hasAnyWindow ||
     account.quotaMode === "currency" ||
@@ -276,12 +329,12 @@ export const QuotaDualWindowPanel: React.FC<QuotaDualWindowPanelProps> = ({
   const poolChips: Array<{ windowTag: string; text: string }> = [];
   if (fiveHour?.detail) {
     for (const part of fiveHour.detail.split("·").map((s) => s.trim()).filter(Boolean)) {
-      poolChips.push({ windowTag: "5h", text: part });
+      poolChips.push({ windowTag: "5h", text: formatPoolChipText(part, displayMode) });
     }
   }
   if (weekly?.detail) {
     for (const part of weekly.detail.split("·").map((s) => s.trim()).filter(Boolean)) {
-      poolChips.push({ windowTag: "1w", text: part });
+      poolChips.push({ windowTag: "1w", text: formatPoolChipText(part, displayMode) });
     }
   }
 
@@ -306,31 +359,52 @@ export const QuotaDualWindowPanel: React.FC<QuotaDualWindowPanelProps> = ({
       ? "余额长期有效"
       : "不限周总量";
 
+  const formatMetricFigure = (val: number | null, mode: AccountRecord["quotaMode"]) => {
+    if (val === null) return "--";
+    if (mode === "currency") return formatMoney(val, account.currency);
+    if (mode === "percentage") return `${val.toFixed(1)}%`;
+    return `${val.toLocaleString()} ${account.currency}`;
+  };
+
+  const heroTitle =
+    account.quotaMode === "unlimited_local"
+      ? "已装载本地模型"
+      : isUsed
+      ? account.quotaMode === "currency"
+        ? "当前累计用量"
+        : "已消耗额度"
+      : account.quotaMode === "currency"
+      ? "账户可用余额"
+      : "当前可用余量";
+
+  const heroValue =
+    account.quotaMode === "unlimited_local"
+      ? `${account.remaining ?? 0} 个模型`
+      : isUsed
+      ? account.quotaMode === "percentage"
+        ? usedPct !== null
+          ? `${usedPct.toFixed(1)}%`
+          : "--"
+        : effUsed !== null
+        ? formatMetricFigure(effUsed, account.quotaMode)
+        : account.remaining !== null
+        ? "--"
+        : "--"
+      : account.quotaMode === "percentage"
+      ? `${account.remaining?.toFixed(1) ?? "--"}%`
+      : account.remaining !== null
+      ? formatMetricFigure(account.remaining, account.quotaMode)
+      : "--";
+
   return (
     <div className="space-y-2.5">
-      {/* Monetary / Local / Primary Balance Strip */}
+      {/* Monetary / Local / Primary Balance or Usage Strip */}
       {showBalanceHero && (
         <div className="rounded-xl bg-slate-950/70 border border-slate-800/80 p-3 space-y-2">
           <div className="flex items-baseline justify-between gap-2">
             <div>
-              <div className="text-[11px] text-slate-400">
-                {account.quotaMode === "unlimited_local"
-                  ? "已装载本地模型"
-                  : account.quotaMode === "currency"
-                  ? "账户可用余额"
-                  : "当前可用余量"}
-              </div>
-              <div className="text-xl font-bold text-white mt-0.5 tabular-nums">
-                {account.quotaMode === "unlimited_local"
-                  ? `${account.remaining ?? 0} 个模型`
-                  : account.quotaMode === "percentage"
-                  ? `${account.remaining?.toFixed(1) ?? "--"}%`
-                  : account.quotaMode === "currency"
-                  ? formatMoney(account.remaining, account.currency)
-                  : account.remaining !== null
-                  ? `${account.remaining.toLocaleString()} ${account.currency}`
-                  : "--"}
-              </div>
+              <div className="text-[11px] text-slate-400">{heroTitle}</div>
+              <div className="text-xl font-bold text-white mt-0.5 tabular-nums">{heroValue}</div>
             </div>
 
             <div className="text-right text-[11px] text-slate-400 space-y-0.5 tabular-nums">
@@ -341,33 +415,48 @@ export const QuotaDualWindowPanel: React.FC<QuotaDualWindowPanelProps> = ({
                     ? formatMoney(account.total, account.currency)
                     : account.quotaMode === "percentage"
                     ? `${account.total.toFixed(0)}%`
-                    : account.total}
+                    : account.total.toLocaleString()}
                 </div>
               )}
-              {account.used !== null && (
-                <div>
-                  已用:{" "}
-                  {account.quotaMode === "currency"
-                    ? formatMoney(account.used, account.currency)
-                    : account.quotaMode === "percentage"
-                    ? `${account.used.toFixed(1)}%`
-                    : account.used}
-                </div>
+              {isUsed ? (
+                account.remaining !== null && account.quotaMode !== "unlimited_local" && (
+                  <div className="text-emerald-300/90">
+                    剩余: {formatMetricFigure(account.remaining, account.quotaMode)}
+                  </div>
+                )
+              ) : (
+                effUsed !== null &&
+                account.quotaMode !== "unlimited_local" && (
+                  <div className="text-cyan-300/90">
+                    已用: {formatMetricFigure(effUsed, account.quotaMode)}
+                  </div>
+                )
               )}
             </div>
           </div>
 
-          {pct !== null && (
+          {barPct !== null && (
             <div className="space-y-1">
               <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
                 <div
                   className={`h-full rounded-full transition-all ${barColor}`}
-                  style={{ width: `${Math.max(2, Math.min(100, pct))}%` }}
+                  style={{ width: `${Math.max(2, Math.min(100, barPct))}%` }}
                 />
               </div>
               <div className="flex justify-between text-[10px] text-slate-400">
-                <span>剩余 {pct.toFixed(1)}%</span>
-                <span>预警线 {account.warnThresholdPct}%</span>
+                {isUsed ? (
+                  <>
+                    <span>已用 {barPct.toFixed(1)}%</span>
+                    <span>
+                      预警线 {(100 - account.warnThresholdPct).toFixed(0)}%
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span>剩余 {barPct.toFixed(1)}%</span>
+                    <span>预警线 {account.warnThresholdPct}%</span>
+                  </>
+                )}
               </div>
             </div>
           )}
@@ -381,6 +470,7 @@ export const QuotaDualWindowPanel: React.FC<QuotaDualWindowPanelProps> = ({
           window={fiveHour}
           warnThreshold={account.warnThresholdPct}
           nowMs={nowMs}
+          displayMode={displayMode}
           fallbackHint="无 5h 限制"
           fallbackSub={fiveHourFallbackSub}
         />
@@ -389,6 +479,7 @@ export const QuotaDualWindowPanel: React.FC<QuotaDualWindowPanelProps> = ({
           window={weekly}
           warnThreshold={account.warnThresholdPct}
           nowMs={nowMs}
+          displayMode={displayMode}
           fallbackHint={weeklyFallbackHint}
           fallbackSub={weeklyFallbackSub}
         />
@@ -441,6 +532,7 @@ interface CompactDualWindowPillsProps {
   account: AccountRecord;
   nowMs: number;
   size?: "topbar" | "pet";
+  displayMode?: QuotaDisplayMode;
 }
 
 /**
@@ -450,7 +542,9 @@ export const CompactDualWindowPills: React.FC<CompactDualWindowPillsProps> = ({
   account,
   nowMs,
   size = "topbar",
+  displayMode = "remaining",
 }) => {
+  const isUsed = displayMode === "used";
   const { fiveHour, weekly } = resolveDualQuotaWindows(account);
   if (!fiveHour && !weekly) {
     return null;
@@ -470,12 +564,14 @@ export const CompactDualWindowPills: React.FC<CompactDualWindowPillsProps> = ({
         </span>
       );
     }
-    const pct = w.remainingPct;
-    const isCrit = pct !== null && pct <= 10;
-    const isWarn = pct !== null && !isCrit && pct <= account.warnThresholdPct;
+    const remPct = w.remainingPct;
+    const usedPct = getWindowUsedPct(w);
+    const barPct = isUsed ? usedPct : remPct;
+    const isCrit = remPct !== null && remPct <= 10;
+    const isWarn = remPct !== null && !isCrit && remPct <= account.warnThresholdPct;
     const cd = formatShortCountdown(w.resetAt, nowMs);
     const clk = formatResetClock(w.resetAt, nowMs);
-    const val = formatWindowValue(w);
+    const val = formatWindowValue(w, displayMode);
 
     const tone = isCrit
       ? "border-rose-500/40 bg-rose-500/15 text-rose-200"
@@ -493,23 +589,26 @@ export const CompactDualWindowPills: React.FC<CompactDualWindowPillsProps> = ({
       ? "bg-cyan-400"
       : "bg-indigo-400";
 
+    const modeHint = isUsed ? "已用" : "剩余";
     return (
       <span
         className={`relative overflow-hidden inline-flex items-center gap-1 rounded-md border font-mono tabular-nums ${tone} ${
           size === "pet" ? "px-1.5 py-0.5 text-[9px] flex-1 justify-between" : "px-2 py-0.5 text-[10px]"
         }`}
-        title={clk ? `${w.label} · ${clk} 刷新` : w.label}
+        title={clk ? `${w.label} · ${modeHint} ${val} · ${clk} 刷新` : `${w.label} · ${modeHint} ${val}`}
       >
         <span className="inline-flex items-center gap-0.5 shrink-0">
           {is5h ? <Zap className="w-2.5 h-2.5" /> : <CalendarClock className="w-2.5 h-2.5" />}
           <span className="opacity-80">{variant}</span>
-          <strong className="font-semibold text-white">{val}</strong>
+          <strong className="font-semibold text-white">
+            {isUsed && val !== "--" && !val.startsWith("剩") ? `用${val}` : val}
+          </strong>
         </span>
         {cd && <span className="opacity-75 text-[9px] truncate">↻{cd}</span>}
-        {pct !== null && (
+        {barPct !== null && (
           <span
             className={`absolute bottom-0 left-0 h-[2px] ${barTone} transition-all duration-300`}
-            style={{ width: `${Math.max(4, Math.min(100, pct))}%` }}
+            style={{ width: `${Math.max(4, Math.min(100, barPct))}%` }}
           />
         )}
       </span>

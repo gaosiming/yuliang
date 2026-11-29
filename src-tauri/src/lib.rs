@@ -410,6 +410,7 @@ fn update_settings(
     }
 
     let _ = app.emit("settings://updated", &settings);
+    state.bridge_hub.publish("settings-updated", &settings);
     broadcast_state_updates(&app, &state.storage, &[]);
     Ok(settings)
 }
@@ -665,56 +666,112 @@ fn format_compact_number(val: f64) -> String {
     }
 }
 
-fn format_compact_quota_value(acc: &AccountRecord) -> String {
+fn format_compact_quota_value(acc: &AccountRecord, display_mode: &str) -> String {
+    let used_mode = display_mode == "used";
     match acc.quota_mode {
         QuotaMode::UnlimitedLocal => {
             format!("{}模型", acc.remaining.unwrap_or(0.0).round() as i64)
         }
-        QuotaMode::Percentage => acc
-            .remaining
-            .map(|v| format!("{:.0}%", v))
-            .unwrap_or_else(|| "--".to_string()),
-        QuotaMode::Currency => match acc.remaining {
-            Some(v) => {
-                let sym = match acc.currency.as_str() {
-                    "CNY" => "¥",
-                    "USD" => "$",
-                    "EUR" => "€",
-                    other => other,
-                };
-                format!("{sym}{}", format_compact_number(v))
+        QuotaMode::Percentage => {
+            if used_mode {
+                let pct = acc
+                    .remaining_pct
+                    .or(acc.remaining)
+                    .map(|r| (100.0 - r).clamp(0.0, 100.0))
+                    .or(acc.used);
+                pct.map(|v| format!("用{:.0}%", v))
+                    .unwrap_or_else(|| "--".to_string())
+            } else {
+                acc.remaining
+                    .or(acc.remaining_pct)
+                    .map(|v| format!("{:.0}%", v))
+                    .unwrap_or_else(|| "--".to_string())
             }
-            None => "--".to_string(),
-        },
-        QuotaMode::Tokens | QuotaMode::Requests => acc
-            .remaining
-            .map(format_compact_number)
-            .unwrap_or_else(|| "--".to_string()),
+        }
+        QuotaMode::Currency => {
+            let sym = match acc.currency.as_str() {
+                "CNY" => "¥",
+                "USD" => "$",
+                "EUR" => "€",
+                other => other,
+            };
+            if used_mode {
+                let effective_used = acc.used.or_else(|| match (acc.total, acc.remaining) {
+                    (Some(t), Some(r)) if t >= r => Some((t - r).max(0.0)),
+                    _ => None,
+                });
+                match effective_used {
+                    Some(v) => format!("用{sym}{}", format_compact_number(v)),
+                    None => match acc.remaining {
+                        Some(r) => format!("剩{sym}{}", format_compact_number(r)),
+                        None => "--".to_string(),
+                    },
+                }
+            } else {
+                match acc.remaining {
+                    Some(v) => format!("{sym}{}", format_compact_number(v)),
+                    None => match acc.used {
+                        Some(u) => format!("用{sym}{}", format_compact_number(u)),
+                        None => "--".to_string(),
+                    },
+                }
+            }
+        }
+        QuotaMode::Tokens | QuotaMode::Requests => {
+            if used_mode {
+                let effective_used = acc.used.or_else(|| match (acc.total, acc.remaining) {
+                    (Some(t), Some(r)) if t >= r => Some((t - r).max(0.0)),
+                    _ => None,
+                });
+                effective_used
+                    .map(|v| format!("用{}", format_compact_number(v)))
+                    .or_else(|| acc.remaining.map(|r| format!("剩{}", format_compact_number(r))))
+                    .unwrap_or_else(|| "--".to_string())
+            } else {
+                acc.remaining
+                    .map(format_compact_number)
+                    .unwrap_or_else(|| "--".to_string())
+            }
+        }
     }
 }
 
-fn format_window_compact_val(w: &crate::models::QuotaWindow) -> String {
+fn format_window_compact_val(w: &crate::models::QuotaWindow, display_mode: &str) -> String {
+    let used_mode = display_mode == "used";
+    let sym = match w.unit.as_str() {
+        "CNY" => "¥",
+        "USD" => "$",
+        "EUR" => "€",
+        _ => "",
+    };
+    if used_mode {
+        if let Some(pct) = w.remaining_pct {
+            let used_pct = (100.0 - pct).clamp(0.0, 100.0);
+            return format!("用{:.0}%", used_pct);
+        }
+        let effective_used = w.used.or_else(|| match (w.total, w.remaining) {
+            (Some(t), Some(r)) if t >= r => Some((t - r).max(0.0)),
+            _ => None,
+        });
+        if let Some(used) = effective_used {
+            let suffix = if w.unit == "%" { "%" } else { "" };
+            return format!("用{sym}{}{suffix}", format_compact_number(used));
+        }
+        if let Some(rem) = w.remaining {
+            let suffix = if w.unit == "%" { "%" } else { "" };
+            return format!("剩{sym}{}{suffix}", format_compact_number(rem));
+        }
+        return "--".to_string();
+    }
+
     if let Some(pct) = w.remaining_pct {
         return format!("{:.0}%", pct);
     }
     if let Some(rem) = w.remaining {
-        let sym = match w.unit.as_str() {
-            "CNY" => "¥",
-            "USD" => "$",
-            "EUR" => "€",
-            "%" => "",
-            _ => "",
-        };
         let suffix = if w.unit == "%" { "%" } else { "" };
         return format!("{sym}{}{suffix}", format_compact_number(rem));
     }
     if let Some(used) = w.used {
-        let sym = match w.unit.as_str() {
-            "CNY" => "¥",
-            "USD" => "$",
-            "EUR" => "€",
-            _ => "",
-        };
         return format!("已用{sym}{}", format_compact_number(used));
     }
     "--".to_string()
@@ -738,7 +795,7 @@ fn format_short_reset_countdown(iso: &str) -> Option<String> {
     }
 }
 
-fn format_tray_account_title(acc: &AccountRecord, paused: bool) -> String {
+fn format_tray_account_title(acc: &AccountRecord, paused: bool, display_mode: &str) -> String {
     let indicator = if paused {
         "⏸"
     } else {
@@ -756,13 +813,19 @@ fn format_tray_account_title(acc: &AccountRecord, paused: bool) -> String {
     match (w5, w1) {
         (Some(a), Some(b)) => format!(
             "{indicator} {short_label} 5h:{} 1w:{}",
-            format_window_compact_val(a),
-            format_window_compact_val(b)
+            format_window_compact_val(a, display_mode),
+            format_window_compact_val(b, display_mode)
         ),
-        (Some(a), None) => format!("{indicator} {short_label} 5h:{}", format_window_compact_val(a)),
-        (None, Some(b)) => format!("{indicator} {short_label} 1w:{}", format_window_compact_val(b)),
+        (Some(a), None) => format!(
+            "{indicator} {short_label} 5h:{}",
+            format_window_compact_val(a, display_mode)
+        ),
+        (None, Some(b)) => format!(
+            "{indicator} {short_label} 1w:{}",
+            format_window_compact_val(b, display_mode)
+        ),
         (None, None) => {
-            let val = format_compact_quota_value(acc);
+            let val = format_compact_quota_value(acc, display_mode);
             format!("{indicator} {short_label} {val}")
         }
     }
@@ -773,31 +836,33 @@ fn format_tray_carousel_tooltip(
     index: usize,
     total: usize,
     pet_state: &PetStatePayload,
+    display_mode: &str,
 ) -> String {
     let w5 = acc.quota_windows.iter().find(|w| w.kind == "5h");
     let w1 = acc.quota_windows.iter().find(|w| w.kind == "1w");
     let mut parts = Vec::new();
     if let Some(w) = w5 {
-        let mut s = format!("5h: {}", format_window_compact_val(w));
+        let mut s = format!("5h: {}", format_window_compact_val(w, display_mode));
         if let Some(cd) = w.reset_at.as_deref().and_then(format_short_reset_countdown) {
             s.push_str(&format!(" ({cd}后刷新)"));
         }
         parts.push(s);
     }
     if let Some(w) = w1 {
-        let mut s = format!("1w: {}", format_window_compact_val(w));
+        let mut s = format!("1w: {}", format_window_compact_val(w, display_mode));
         if let Some(cd) = w.reset_at.as_deref().and_then(format_short_reset_countdown) {
             s.push_str(&format!(" ({cd}后刷新)"));
         }
         parts.push(s);
     }
     let summary = if parts.is_empty() {
-        format_compact_quota_value(acc)
+        format_compact_quota_value(acc, display_mode)
     } else {
         parts.join(" · ")
     };
+    let mode_tag = if display_mode == "used" { "用量" } else { "余量" };
     format!(
-        "余粮 ({}/{}) · {} | {} | {}",
+        "余粮[{mode_tag}] ({}/{}) · {} | {} | {}",
         index + 1,
         total,
         acc.label,
@@ -845,8 +910,9 @@ fn render_tray_carousel_now(
 
     let cur_idx = index % list.len();
     let acc = &list[cur_idx];
-    let title = format_tray_account_title(acc, paused);
-    let tip = format_tray_carousel_tooltip(acc, cur_idx, list.len(), &pet_state);
+    let mode = settings.quota_display_mode.as_str();
+    let title = format_tray_account_title(acc, paused, mode);
+    let tip = format_tray_carousel_tooltip(acc, cur_idx, list.len(), &pet_state, mode);
     let _ = tray.set_title(Some(title));
     let _ = tray.set_tooltip(Some(tip));
 }
@@ -914,6 +980,13 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     )?;
     let config_carousel_item =
         MenuItem::with_id(app, "open_carousel_settings", "配置轮播列表...", true, None::<&str>)?;
+    let toggle_display_mode_item = MenuItem::with_id(
+        app,
+        "toggle_quota_display_mode",
+        "切换余量 / 用量显示视角",
+        true,
+        None::<&str>,
+    )?;
     let sep_actions = PredefinedMenuItem::separator(app)?;
     let refresh_item = MenuItem::with_id(app, "refresh_now", "立即刷新所有额度", true, None::<&str>)?;
     let offline_item = MenuItem::with_id(app, "toggle_offline", "切换纯离线模式", true, None::<&str>)?;
@@ -928,6 +1001,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             &sep_carousel,
             &next_carousel_item,
             &pause_carousel_item,
+            &toggle_display_mode_item,
             &config_carousel_item,
             &sep_actions,
             &refresh_item,
@@ -968,6 +1042,21 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                     state.tray_carousel_notify.notify_one();
                 }
             }
+            "toggle_quota_display_mode" => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    if let Ok(mut s) = state.storage.get_settings() {
+                        s.quota_display_mode = if s.quota_display_mode == "used" {
+                            "remaining".to_string()
+                        } else {
+                            "used".to_string()
+                        };
+                        let _ = state.storage.save_settings(&s);
+                        let _ = app.emit("settings://updated", &s);
+                        state.bridge_hub.publish("settings-updated", &s);
+                        broadcast_state_updates(app, &state.storage, &[]);
+                    }
+                }
+            }
             "open_carousel_settings" => open_pet_carousel_settings(app.clone()),
             "refresh_now" => {
                 let handle = app.clone();
@@ -983,6 +1072,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                     if let Ok(mut s) = state.storage.get_settings() {
                         s.offline_mode = !s.offline_mode;
                         let _ = state.storage.save_settings(&s);
+                        let _ = app.emit("settings://updated", &s);
                         broadcast_state_updates(app, &state.storage, &[]);
                     }
                 }
@@ -1283,8 +1373,18 @@ mod tray_carousel_tests {
             HealthStatus::Healthy,
             true,
         );
-        assert_eq!(format_tray_account_title(&agy, false), "🟢 Antigravity 85%");
-        assert_eq!(format_tray_account_title(&agy, true), "⏸ Antigravity 85%");
+        assert_eq!(
+            format_tray_account_title(&agy, false, "remaining"),
+            "🟢 Antigravity 85%"
+        );
+        assert_eq!(
+            format_tray_account_title(&agy, true, "remaining"),
+            "⏸ Antigravity 85%"
+        );
+        assert_eq!(
+            format_tray_account_title(&agy, false, "used"),
+            "🟢 Antigravity 用15%"
+        );
 
         // When both 5h and 1w windows exist, menu bar shows both concisely
         agy.quota_windows = vec![
@@ -1314,11 +1414,15 @@ mod tray_carousel_tests {
             },
         ];
         assert_eq!(
-            format_tray_account_title(&agy, false),
+            format_tray_account_title(&agy, false, "remaining"),
             "🟢 Antigravity 5h:85% 1w:62%"
         );
+        assert_eq!(
+            format_tray_account_title(&agy, false, "used"),
+            "🟢 Antigravity 5h:用15% 1w:用38%"
+        );
 
-        let ds = sample_account(
+        let mut ds = sample_account(
             "b",
             "深度求索主号测试超级长的名字",
             QuotaMode::Currency,
@@ -1327,9 +1431,14 @@ mod tray_carousel_tests {
             HealthStatus::Warning,
             true,
         );
+        ds.used = Some(17.2);
         assert_eq!(
-            format_tray_account_title(&ds, false),
+            format_tray_account_title(&ds, false, "remaining"),
             "🟡 深度求索主号测试超级长… ¥42.8"
+        );
+        assert_eq!(
+            format_tray_account_title(&ds, false, "used"),
+            "🟡 深度求索主号测试超级长… 用¥17.2"
         );
 
         let local = sample_account(
@@ -1341,6 +1450,13 @@ mod tray_carousel_tests {
             HealthStatus::Healthy,
             true,
         );
-        assert_eq!(format_tray_account_title(&local, false), "🟢 Ollama 6模型");
+        assert_eq!(
+            format_tray_account_title(&local, false, "remaining"),
+            "🟢 Ollama 6模型"
+        );
+        assert_eq!(
+            format_tray_account_title(&local, false, "used"),
+            "🟢 Ollama 6模型"
+        );
     }
 }

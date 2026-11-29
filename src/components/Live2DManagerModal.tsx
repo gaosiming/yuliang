@@ -18,7 +18,7 @@ import {
   Wand2,
   X,
 } from "lucide-react";
-import { api, formatMoney, isTauriRuntime } from "../api";
+import { api, formatAccountCompactMetric, formatWindowValue, isTauriRuntime } from "../api";
 import { YuLiangMascot } from "./YuLiangMascot";
 import type {
   AccountRecord,
@@ -318,14 +318,8 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
   };
 
   const formatAccountQuotaBadge = (acc: AccountRecord) => {
-    if (acc.quotaMode === "unlimited_local") return `${acc.remaining ?? 0} 个模型`;
-    if (acc.quotaMode === "percentage") {
-      return acc.remaining !== null ? `${acc.remaining.toFixed(1)}%` : "待同步";
-    }
-    if (acc.quotaMode === "currency") {
-      return acc.remaining !== null ? formatMoney(acc.remaining, acc.currency) : "待同步";
-    }
-    return acc.remaining !== null ? `${acc.remaining.toLocaleString()} ${acc.currency}` : "待同步";
+    const val = formatAccountCompactMetric(acc, localSettings.quotaDisplayMode || "remaining");
+    return val === "--" ? "待同步" : val;
   };
 
   const assetSlots: Array<{
@@ -570,6 +564,69 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
                 </div>
               </div>
 
+              {/* Quota Display Dimension Preference (Balance/Remaining vs Usage/Consumed) */}
+              <div className="pt-2 border-t border-slate-800 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-sm font-medium text-slate-100">
+                      额度展示维度（余量 / 用量切换）
+                    </div>
+                    <div className="text-xs text-slate-400">
+                      全局同步生效于主面板账号卡片、5h/1w 仪表盘、顶部状态栏、Live2D 桌宠与外部嵌入浮窗
+                    </div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLocalSettings((s) => ({ ...s, quotaDisplayMode: "remaining" }))
+                    }
+                    className={`text-left p-3.5 rounded-xl border transition ${
+                      (localSettings.quotaDisplayMode || "remaining") === "remaining"
+                        ? "border-emerald-500/70 bg-emerald-500/10"
+                        : "border-slate-800 bg-slate-950/60 hover:border-slate-700"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm font-semibold text-white">余量 / 余额视角</span>
+                      {(localSettings.quotaDisplayMode || "remaining") === "remaining" && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] bg-emerald-500/20 text-emerald-300">
+                          当前使用
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-400 mt-1">
+                      主显示剩余余额与可用百分比（如 5h 剩 82%、¥42.8），圆环随消耗递减，适合关注“还能用多少”
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLocalSettings((s) => ({ ...s, quotaDisplayMode: "used" }))
+                    }
+                    className={`text-left p-3.5 rounded-xl border transition ${
+                      localSettings.quotaDisplayMode === "used"
+                        ? "border-cyan-500/70 bg-cyan-500/10"
+                        : "border-slate-800 bg-slate-950/60 hover:border-slate-700"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm font-semibold text-white">用量 / 已用视角</span>
+                      {localSettings.quotaDisplayMode === "used" && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] bg-cyan-500/20 text-cyan-300">
+                          当前使用
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-400 mt-1">
+                      主显示已消耗金额与已用占比（如 5h 用 18%、用 ¥17.2），圆环随消耗递增，贴合 Codex / Termexo 视角
+                    </p>
+                  </button>
+                </div>
+              </div>
+
               {/* System & Reminder Preferences */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-800">
                 {[
@@ -746,7 +803,7 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
                       开启顶部状态栏（Menu Bar）预览轮播
                     </div>
                     <div className="text-xs text-slate-400 mt-0.5">
-                      在 macOS 顶部状态栏图标旁 & 主界面顶部栏同步轮播余量，右键托盘可切下一条或暂停
+                      在 macOS 顶部状态栏图标旁 & 主界面顶部栏同步轮播余量/用量，右键托盘可快速切换
                     </div>
                   </div>
                 </label>
@@ -800,11 +857,36 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
                 </div>
 
                 <div className="p-3.5 rounded-xl border border-slate-800 bg-slate-950/70 flex flex-col justify-between gap-2">
-                  <div className="flex items-center justify-between text-xs">
+                  <div className="flex items-center justify-between text-xs gap-2">
                     <span className="text-slate-300 font-medium">顶部状态栏实时预览</span>
-                    <span className="text-[10px] text-slate-500">
-                      {localSettings.trayCarouselEnabled ? "已同步开启" : "已关闭文字"}
-                    </span>
+                    <div className="inline-flex items-center gap-1 bg-slate-900 p-0.5 rounded-lg border border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLocalSettings((s) => ({ ...s, quotaDisplayMode: "remaining" }))
+                        }
+                        className={`px-2 py-0.5 rounded-md text-[10px] transition ${
+                          (localSettings.quotaDisplayMode || "remaining") === "remaining"
+                            ? "bg-emerald-600 text-white"
+                            : "text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        余量
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLocalSettings((s) => ({ ...s, quotaDisplayMode: "used" }))
+                        }
+                        className={`px-2 py-0.5 rounded-md text-[10px] transition ${
+                          localSettings.quotaDisplayMode === "used"
+                            ? "bg-cyan-600 text-white"
+                            : "text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        用量
+                      </button>
+                    </div>
                   </div>
                   <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700/80 text-xs font-mono text-slate-100">
                     <span className="truncate">
@@ -815,6 +897,7 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
                               selectedIdSet.has(a.id)
                             );
                             if (!previewAcc) return "余粮 · 暂无轮播账号";
+                            const mode = localSettings.quotaDisplayMode || "remaining";
                             const dot =
                               previewAcc.health === "healthy"
                                 ? "🟢"
@@ -830,12 +913,12 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
                                 : previewAcc.label;
                             const w5 = previewAcc.quotaWindows?.find((w) => w.kind === "5h");
                             const w1 = previewAcc.quotaWindows?.find((w) => w.kind === "1w");
-                            const fmtWin = (w: NonNullable<typeof w5>) =>
-                              w.remainingPct !== null
-                                ? `${w.remainingPct.toFixed(0)}%`
-                                : w.remaining !== null
-                                ? `${w.remaining}`
-                                : "--";
+                            const fmtWin = (w: NonNullable<typeof w5>) => {
+                              const raw = formatWindowValue(w, mode);
+                              return mode === "used" && raw !== "--" && !raw.startsWith("剩")
+                                ? `用${raw}`
+                                : raw;
+                            };
                             if (w5 && w1) {
                               return `${dot} ${name} 5h:${fmtWin(w5)} 1w:${fmtWin(w1)}`;
                             }
