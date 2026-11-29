@@ -1,7 +1,7 @@
 {
   "name": "yuliang",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "YuLiang (余粮) — Local-first cross-platform AI quota tracker, system tray ticker & stealth edge-docking desktop pet.",
   "license": "MIT",
   "homepage": "https://gaosiming.github.io/yuliang/",

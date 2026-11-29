@@ -1,6 +1,6 @@
 {
   "name": "@yuliang/pet-embed",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "余粮 (YuLiang) — Framework-agnostic embeddable Live2D / mascot LLM quota desktop pet Web Component (<yuliang-pet>) for Termexo (Angular), React, Vue, Svelte, Electron, and Tauri apps.",
   "type": "module",
   "main": "./dist/yuliang-pet.umd.cjs",
