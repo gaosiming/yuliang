@@ -341,7 +341,7 @@ export const PetApp: React.FC = () => {
         <div
           onMouseEnter={handleMouseEnterBody}
           onMouseLeave={handleMouseLeaveBody}
-          className="animate-bubble-in mb-1.5 w-full rounded-2xl border border-slate-700/80 bg-slate-900/92 backdrop-blur-md px-3 py-2 shadow-xl text-left pointer-events-auto"
+          className="animate-bubble-in absolute top-1.5 left-2 right-2 z-20 rounded-2xl border border-slate-700/80 bg-slate-900/92 backdrop-blur-md px-3 py-2 shadow-xl text-left pointer-events-auto"
         >
           {activeAlert ? (
             <div className="space-y-0.5">
@@ -405,7 +405,7 @@ export const PetApp: React.FC = () => {
         onMouseLeave={handleMouseLeaveBody}
         onMouseDown={handleStartDrag}
         onDoubleClick={handleOpenDashboard}
-        className="relative w-[184px] h-[156px] flex items-center justify-center cursor-grab active:cursor-grabbing shrink-0"
+        className="relative w-[224px] h-[196px] -mb-3 flex items-center justify-center overflow-visible cursor-grab active:cursor-grabbing shrink-0"
         title="拖拽移动 · 双击打开余粮总览"
       >
         {/* Custom Live2D PixiJS Host */}
@@ -423,7 +423,7 @@ export const PetApp: React.FC = () => {
 
         {/* Built-in Interactive Mascot LiangBao (粮宝 · 囤 Token 小仓鼠) */}
         {!live2dLoaded && !activePack && (
-          <YuLiangMascot mood={effectiveMood} sizeClass="w-36 h-36" />
+          <YuLiangMascot mood={effectiveMood} sizeClass="w-[208px] h-[202px]" />
         )}
       </div>
 
@@ -436,7 +436,7 @@ export const PetApp: React.FC = () => {
           }}
           onMouseLeave={() => setTickerHovered(false)}
           onWheel={handleTickerWheel}
-          className="w-[260px] rounded-2xl bg-slate-900/92 border border-slate-700/80 backdrop-blur-md shadow-xl px-2.5 py-1.5 pointer-events-auto select-none"
+          className="relative z-10 w-[260px] rounded-2xl bg-slate-900/92 border border-slate-700/80 backdrop-blur-md shadow-xl px-2.5 py-1.5 pointer-events-auto select-none"
           title="滚轮或左右箭头切换账号 · 悬停自动暂停轮播"
         >
           <div

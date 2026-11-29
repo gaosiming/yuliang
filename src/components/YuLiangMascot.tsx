@@ -30,18 +30,22 @@ export const YuLiangMascot: React.FC<YuLiangMascotProps> = ({
     bowl: `ylBowl-${uid}`,
     lens: `ylLens-${uid}`,
     spark: `ylSpark-${uid}`,
+    aura: `ylAura-${uid}`,
+    shadow: `ylShadow-${uid}`,
   };
 
-  const auraColor =
+  // Pure SVG radial-gradient aura colors (fades mathematically to stopOpacity=0 before viewBox edge,
+  // avoiding macOS WKWebView CSS filter:blur() / drop-shadow() rectangular layer clipping artifacts)
+  const [auraInner, auraMid, auraOuter] =
     mood === "alert"
-      ? "from-rose-500/40 via-amber-400/20 to-orange-500/25"
+      ? ["#FB7185", "#F59E0B", "#F97316"]
       : mood === "sleepy"
-      ? "from-amber-400/35 via-yellow-300/20 to-indigo-400/20"
+      ? ["#FBBF24", "#FDE047", "#818CF8"]
       : mood === "celebrate"
-      ? "from-amber-300/45 via-emerald-400/30 to-cyan-400/30"
+      ? ["#FDE047", "#34D399", "#38BDF8"]
       : mood === "offline"
-      ? "from-slate-400/25 to-indigo-400/20"
-      : "from-amber-300/40 via-yellow-200/25 to-cyan-400/25";
+      ? ["#94A3B8", "#818CF8", "#64748B"]
+      : ["#FDE68A", "#FBBF24", "#38BDF8"];
 
   const animClass = !animated
     ? ""
@@ -57,19 +61,34 @@ export const YuLiangMascot: React.FC<YuLiangMascotProps> = ({
   const isOffline = mood === "offline";
   const isHappy = mood === "happy" || mood === "normal";
 
+  // When aura is enabled, expand viewBox evenly so the entire 360° halo fades to 0% opacity
+  // strictly inside the SVG canvas with zero rectangular edge clipping.
+  const viewBox = showAura ? "-44 -40 288 280" : "0 0 200 200";
+
   return (
-    <div className={`relative flex items-center justify-center ${animClass}`}>
-      {showAura && (
-        <div
-          className={`absolute inset-2 rounded-full bg-gradient-to-tr ${auraColor} blur-xl pointer-events-none`}
-        />
-      )}
+    <div className={`relative flex items-center justify-center overflow-visible ${animClass}`}>
       <svg
-        viewBox="0 0 200 200"
-        className={`${sizeClass} drop-shadow-[0_10px_20px_rgba(15,23,42,0.45)] select-none`}
+        viewBox={viewBox}
+        overflow="visible"
+        className={`${sizeClass} select-none`}
         aria-label="余粮 2D 守护形象 — 粮宝"
       >
         <defs>
+          {/* Smooth 360° radial aura that fades completely to alpha 0 before the viewBox boundary */}
+          {showAura && (
+            <radialGradient id={ids.aura} cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stopColor={auraInner} stopOpacity={isOffline ? 0.3 : 0.52} />
+              <stop offset="42%" stopColor={auraMid} stopOpacity={isOffline ? 0.18 : 0.3} />
+              <stop offset="72%" stopColor={auraOuter} stopOpacity={isOffline ? 0.06 : 0.12} />
+              <stop offset="100%" stopColor={auraOuter} stopOpacity="0" />
+            </radialGradient>
+          )}
+          {/* Soft ground contact shadow (replaces CSS drop-shadow to prevent rectangular box artifacts) */}
+          <radialGradient id={ids.shadow} cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stopColor="#0F172A" stopOpacity="0.42" />
+            <stop offset="65%" stopColor="#0F172A" stopOpacity="0.16" />
+            <stop offset="100%" stopColor="#0F172A" stopOpacity="0" />
+          </radialGradient>
           {/* Warm honey-caramel hamster fur */}
           <linearGradient id={ids.fur} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="#FCD38D" />
@@ -104,6 +123,12 @@ export const YuLiangMascot: React.FC<YuLiangMascotProps> = ({
             <stop offset="100%" stopColor="#38BDF8" />
           </linearGradient>
         </defs>
+
+        {/* === Full Unclipped Circular Aura Behind LiangBao === */}
+        {showAura && <circle cx="100" cy="102" r="134" fill={`url(#${ids.aura})`} />}
+
+        {/* === Soft Contact Shadow Under Feet === */}
+        {showAura && <ellipse cx="100" cy="182" rx="54" ry="11" fill={`url(#${ids.shadow})`} />}
 
         {/* === Top AI Wheat-Spark Antenna (大模型 + 余粮 稻穗天线) === */}
         <g>
