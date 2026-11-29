@@ -302,17 +302,30 @@ impl BroadcastBroker {
             return Err(BroadcastValidationError::rate_limited(wait));
         }
 
-        let burst_count = window
+        let burst_hits: Vec<Instant> = window
             .iter()
             .rev()
             .take_while(|t| now.duration_since(**t) < Duration::from_secs(BURST_WINDOW_SECS))
-            .count();
-        if burst_count >= MAX_BURST_REQUESTS {
-            return Err(BroadcastValidationError::rate_limited(3));
+            .copied()
+            .collect();
+        if burst_hits.len() >= MAX_BURST_REQUESTS {
+            let oldest_burst = burst_hits.last().copied().unwrap_or(now);
+            let wait = BURST_WINDOW_SECS
+                .saturating_sub(now.duration_since(oldest_burst).as_secs())
+                .max(1);
+            return Err(BroadcastValidationError::rate_limited(wait));
         }
 
         window.push_back(now);
         Ok(())
+    }
+
+    /// Clears in-memory sliding-window rate limit counters (trusted local UI / dev debugger only).
+    pub fn reset_rate_limits(&self) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.rate_windows.clear();
+            inner.pair_rate_window.clear();
+        }
     }
 
     pub fn insert_broadcast(&self, msg: PetBroadcastMessage) -> Arc<Notify> {

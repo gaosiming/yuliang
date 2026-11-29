@@ -94,6 +94,7 @@ export const BroadcastDebugPanel: React.FC<BroadcastDebugPanelProps> = ({
   const [httpLog, setHttpLog] = useState<{
     status: number;
     label: string;
+    message?: string;
     body: string;
   } | null>(null);
   const [waitingId, setWaitingId] = useState<string | null>(null);
@@ -365,14 +366,19 @@ export const BroadcastDebugPanel: React.FC<BroadcastDebugPanelProps> = ({
       });
       const text = await res.text();
       let pretty = text;
-      let parsed: { ok?: boolean; broadcast?: PetBroadcastMessage } | null = null;
+      let parsed: { ok?: boolean; message?: string; error?: string; broadcast?: PetBroadcastMessage } | null = null;
       try {
         parsed = JSON.parse(text);
         pretty = JSON.stringify(parsed, null, 2);
       } catch {
         // raw text
       }
-      setHttpLog({ status: res.status, label, body: pretty });
+      setHttpLog({
+        status: res.status,
+        label,
+        message: parsed?.message || parsed?.error,
+        body: pretty,
+      });
 
       if (res.ok && startLongPoll && parsed?.broadcast?.id) {
         const bid = parsed.broadcast.id;
@@ -397,14 +403,30 @@ export const BroadcastDebugPanel: React.FC<BroadcastDebugPanelProps> = ({
       setHttpLog({
         status: 0,
         label: `${label} (连接失败)`,
+        message: `无法连接到 ${baseUrl}`,
         body: `无法连接到 ${baseUrl}：${String(err)}\n请确认余粮桌面端已运行且本地 Embed Bridge 已启用。`,
       });
+    }
+  };
+
+  const handleResetRateLimits = async () => {
+    if (!isTauriRuntime()) {
+      flashToast("请等待 10 秒突发窗口过期，或在主面板内嵌调试器中点击重置限流");
+      return;
+    }
+    try {
+      await api.resetBroadcastRateLimits();
+      setHttpLog(null);
+      flashToast("已清空内存中的突发与每分钟限流计数，可立即继续发包测试");
+    } catch (e) {
+      flashToast(`重置失败：${String(e)}`);
     }
   };
 
   const handleBurstRateLimitTest = async () => {
     let lastStatus = 200;
     let lastBody = "";
+    let lastMsg: string | undefined;
     for (let i = 1; i <= 6; i++) {
       const res = await fetch(`${baseUrl}/api/v1/broadcasts`, {
         method: "POST",
@@ -428,13 +450,16 @@ export const BroadcastDebugPanel: React.FC<BroadcastDebugPanelProps> = ({
       if (res.status === 429) break;
     }
     try {
-      lastBody = JSON.stringify(JSON.parse(lastBody), null, 2);
+      const parsed = JSON.parse(lastBody);
+      lastMsg = parsed?.message || parsed?.error;
+      lastBody = JSON.stringify(parsed, null, 2);
     } catch {
       // keep raw
     }
     setHttpLog({
       status: lastStatus,
       label: "突发限流测试 (连续 6 次请求，预期第 6 次触发 429)",
+      message: lastMsg,
       body: lastBody,
     });
   };
@@ -1004,8 +1029,20 @@ export const BroadcastDebugPanel: React.FC<BroadcastDebugPanelProps> = ({
             </button>
 
             {httpLog && httpLog.status !== 200 && httpLog.status !== 201 && httpLog.status !== 202 && (
-              <div className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-[11px] text-rose-200">
-                <strong>HTTP {httpLog.status}</strong>：{httpLog.label} — 请核对目标链接/应用白名单或左下角详细回包
+              <div className="px-2.5 py-2 rounded-lg bg-rose-500/15 border border-rose-500/40 text-[11px] text-rose-200 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <strong>HTTP {httpLog.status}</strong>：
+                  {httpLog.message || httpLog.label}
+                </div>
+                {httpLog.status === 429 && isTauriRuntime() && (
+                  <button
+                    type="button"
+                    onClick={handleResetRateLimits}
+                    className="px-2 py-0.5 rounded bg-amber-500/25 hover:bg-amber-500/40 border border-amber-400/50 text-[10px] font-semibold text-amber-100 shrink-0"
+                  >
+                    重置限流计数
+                  </button>
+                )}
               </div>
             )}
 

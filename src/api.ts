@@ -76,6 +76,7 @@ export const api = {
     invoke<void>("toggle_bridge_app", { appId, enabled }),
   deleteBridgeApp: (appId: string) => invoke<void>("delete_bridge_app", { appId }),
   listRecentBroadcasts: () => invoke<PetBroadcastMessage[]>("list_recent_broadcasts"),
+  resetBroadcastRateLimits: () => invoke<void>("reset_broadcast_rate_limits"),
   respondPetBroadcast: (input: RespondBroadcastInput) =>
     invoke<PetBroadcastMessage | null>("respond_pet_broadcast", { input }),
   respondPairingRequest: (pairId: string, approved: boolean) =>

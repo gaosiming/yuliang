@@ -855,6 +855,11 @@ fn list_recent_broadcasts(state: State<'_, AppState>) -> Vec<PetBroadcastMessage
 }
 
 #[tauri::command]
+fn reset_broadcast_rate_limits(state: State<'_, AppState>) {
+    state.broadcast_broker.reset_rate_limits();
+}
+
+#[tauri::command]
 async fn respond_pet_broadcast(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1898,6 +1903,7 @@ pub fn run() {
             toggle_bridge_app,
             delete_bridge_app,
             list_recent_broadcasts,
+            reset_broadcast_rate_limits,
             respond_pet_broadcast,
             respond_pairing_request,
         ])
