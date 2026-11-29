@@ -157,6 +157,7 @@ async fn import_discovered_accounts(
             total: None,
             used,
             remaining_pct: None,
+            quota_windows: Vec::new(),
             reset_policy,
             reset_interval_hours: reset_hours,
             reset_day_of_month: Some(1),
@@ -262,6 +263,7 @@ async fn add_account(
         total: input.total,
         used: input.used,
         remaining_pct: None,
+        quota_windows: input.quota_windows,
         reset_policy: input.reset_policy,
         reset_interval_hours: input.reset_interval_hours,
         reset_day_of_month: input.reset_day_of_month,
@@ -691,6 +693,51 @@ fn format_compact_quota_value(acc: &AccountRecord) -> String {
     }
 }
 
+fn format_window_compact_val(w: &crate::models::QuotaWindow) -> String {
+    if let Some(pct) = w.remaining_pct {
+        return format!("{:.0}%", pct);
+    }
+    if let Some(rem) = w.remaining {
+        let sym = match w.unit.as_str() {
+            "CNY" => "¥",
+            "USD" => "$",
+            "EUR" => "€",
+            "%" => "",
+            _ => "",
+        };
+        let suffix = if w.unit == "%" { "%" } else { "" };
+        return format!("{sym}{}{suffix}", format_compact_number(rem));
+    }
+    if let Some(used) = w.used {
+        let sym = match w.unit.as_str() {
+            "CNY" => "¥",
+            "USD" => "$",
+            "EUR" => "€",
+            _ => "",
+        };
+        return format!("已用{sym}{}", format_compact_number(used));
+    }
+    "--".to_string()
+}
+
+fn format_short_reset_countdown(iso: &str) -> Option<String> {
+    let dt = chrono::DateTime::parse_from_rfc3339(iso).ok()?.with_timezone(&Utc);
+    let secs = (dt - Utc::now()).num_seconds();
+    if secs <= 0 {
+        return Some("即将刷新".to_string());
+    }
+    let days = secs / 86_400;
+    let hours = (secs % 86_400) / 3_600;
+    let mins = (secs % 3_600) / 60;
+    if days > 0 {
+        Some(format!("{days}d{hours}h"))
+    } else if hours > 0 {
+        Some(format!("{hours}h{mins}m"))
+    } else {
+        Some(format!("{mins}m"))
+    }
+}
+
 fn format_tray_account_title(acc: &AccountRecord, paused: bool) -> String {
     let indicator = if paused {
         "⏸"
@@ -703,8 +750,22 @@ fn format_tray_account_title(acc: &AccountRecord, paused: bool) -> String {
         }
     };
     let short_label = truncate_display_chars(&acc.label, 12);
-    let val = format_compact_quota_value(acc);
-    format!("{indicator} {short_label} {val}")
+
+    let w5 = acc.quota_windows.iter().find(|w| w.kind == "5h");
+    let w1 = acc.quota_windows.iter().find(|w| w.kind == "1w");
+    match (w5, w1) {
+        (Some(a), Some(b)) => format!(
+            "{indicator} {short_label} 5h:{} 1w:{}",
+            format_window_compact_val(a),
+            format_window_compact_val(b)
+        ),
+        (Some(a), None) => format!("{indicator} {short_label} 5h:{}", format_window_compact_val(a)),
+        (None, Some(b)) => format!("{indicator} {short_label} 1w:{}", format_window_compact_val(b)),
+        (None, None) => {
+            let val = format_compact_quota_value(acc);
+            format!("{indicator} {short_label} {val}")
+        }
+    }
 }
 
 fn format_tray_carousel_tooltip(
@@ -713,13 +774,34 @@ fn format_tray_carousel_tooltip(
     total: usize,
     pet_state: &PetStatePayload,
 ) -> String {
-    let val = format_compact_quota_value(acc);
+    let w5 = acc.quota_windows.iter().find(|w| w.kind == "5h");
+    let w1 = acc.quota_windows.iter().find(|w| w.kind == "1w");
+    let mut parts = Vec::new();
+    if let Some(w) = w5 {
+        let mut s = format!("5h: {}", format_window_compact_val(w));
+        if let Some(cd) = w.reset_at.as_deref().and_then(format_short_reset_countdown) {
+            s.push_str(&format!(" ({cd}后刷新)"));
+        }
+        parts.push(s);
+    }
+    if let Some(w) = w1 {
+        let mut s = format!("1w: {}", format_window_compact_val(w));
+        if let Some(cd) = w.reset_at.as_deref().and_then(format_short_reset_countdown) {
+            s.push_str(&format!(" ({cd}后刷新)"));
+        }
+        parts.push(s);
+    }
+    let summary = if parts.is_empty() {
+        format_compact_quota_value(acc)
+    } else {
+        parts.join(" · ")
+    };
     format!(
-        "余粮 ({}/{}) · {} {} | {}",
+        "余粮 ({}/{}) · {} | {} | {}",
         index + 1,
         total,
         acc.label,
-        val,
+        summary,
         pet_state.headline
     )
 }
@@ -1144,6 +1226,7 @@ mod tray_carousel_tests {
             total: Some(100.0),
             used: None,
             remaining_pct: remaining,
+            quota_windows: Vec::new(),
             reset_policy: ResetPolicy::None,
             reset_interval_hours: None,
             reset_day_of_month: None,
@@ -1188,7 +1271,7 @@ mod tray_carousel_tests {
 
     #[test]
     fn tray_title_formats_compact_quota_and_truncates_cjk() {
-        let agy = sample_account(
+        let mut agy = sample_account(
             "a",
             "Antigravity",
             QuotaMode::Percentage,
@@ -1199,6 +1282,38 @@ mod tray_carousel_tests {
         );
         assert_eq!(format_tray_account_title(&agy, false), "🟢 Antigravity 85%");
         assert_eq!(format_tray_account_title(&agy, true), "⏸ Antigravity 85%");
+
+        // When both 5h and 1w windows exist, menu bar shows both concisely
+        agy.quota_windows = vec![
+            crate::models::QuotaWindow {
+                window_id: "5h".to_string(),
+                label: "5h 瞬时池".to_string(),
+                kind: "5h".to_string(),
+                remaining_pct: Some(85.0),
+                remaining: Some(85.0),
+                total: Some(100.0),
+                used: Some(15.0),
+                unit: "%".to_string(),
+                reset_at: None,
+                detail: None,
+            },
+            crate::models::QuotaWindow {
+                window_id: "1w".to_string(),
+                label: "1w 周粮仓".to_string(),
+                kind: "1w".to_string(),
+                remaining_pct: Some(62.0),
+                remaining: Some(62.0),
+                total: Some(100.0),
+                used: Some(38.0),
+                unit: "%".to_string(),
+                reset_at: None,
+                detail: None,
+            },
+        ];
+        assert_eq!(
+            format_tray_account_title(&agy, false),
+            "🟢 Antigravity 5h:85% 1w:62%"
+        );
 
         let ds = sample_account(
             "b",

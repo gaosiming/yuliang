@@ -26,10 +26,20 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
-import { api, formatCountdown, formatMoney, isTauriRuntime } from "./api";
+import {
+  api,
+  formatCountdown,
+  formatMoney,
+  isTauriRuntime,
+  resolveDualQuotaWindows,
+} from "./api";
 import { AccountModal } from "./components/AccountModal";
 import { ConsentModal } from "./components/ConsentModal";
 import { Live2DManagerModal } from "./components/Live2DManagerModal";
+import {
+  CompactDualWindowPills,
+  QuotaDualWindowPanel,
+} from "./components/QuotaDualWindowPanel";
 import { ScanModal } from "./components/ScanModal";
 import { YuLiangMascot } from "./components/YuLiangMascot";
 import type {
@@ -504,46 +514,62 @@ export const App: React.FC = () => {
                     {currentTopCarouselAccount.accountGroup}
                   </span>
                 )}
-                <span
-                  className={`font-mono font-semibold shrink-0 ${
-                    currentTopCarouselAccount.health === "critical" ||
-                    currentTopCarouselAccount.health === "auth_error"
-                      ? "text-rose-300"
-                      : currentTopCarouselAccount.health === "warning"
-                      ? "text-amber-300"
-                      : "text-emerald-300"
-                  }`}
-                >
-                  {formatTopBarQuota(currentTopCarouselAccount)}
-                </span>
-                {currentTopCarouselAccount.remainingPct !== null && (
-                  <div className="hidden md:flex items-center gap-1.5 w-24 shrink-0">
-                    <div className="flex-1 h-1.5 rounded-full bg-slate-800 overflow-hidden">
-                      <div
-                        className={`h-full transition-all duration-300 ${
+                {(() => {
+                  const dual = resolveDualQuotaWindows(currentTopCarouselAccount);
+                  if (dual.fiveHour || dual.weekly) {
+                    return (
+                      <CompactDualWindowPills
+                        account={currentTopCarouselAccount}
+                        nowMs={nowMs}
+                        size="topbar"
+                      />
+                    );
+                  }
+                  return (
+                    <>
+                      <span
+                        className={`font-mono font-semibold shrink-0 ${
                           currentTopCarouselAccount.health === "critical" ||
                           currentTopCarouselAccount.health === "auth_error"
-                            ? "bg-rose-500"
+                            ? "text-rose-300"
                             : currentTopCarouselAccount.health === "warning"
-                            ? "bg-amber-400"
-                            : "bg-emerald-500"
+                            ? "text-amber-300"
+                            : "text-emerald-300"
                         }`}
-                        style={{
-                          width: `${Math.max(
-                            4,
-                            Math.min(100, currentTopCarouselAccount.remainingPct)
-                          )}%`,
-                        }}
-                      />
-                    </div>
-                  </div>
-                )}
-                {currentTopCarouselAccount.nextResetAt && (
-                  <span className="hidden lg:inline-flex items-center gap-1 text-[11px] text-slate-400 font-mono shrink-0">
-                    <Clock className="w-3 h-3 text-amber-400/80" />
-                    {formatCountdown(currentTopCarouselAccount.nextResetAt, nowMs)}
-                  </span>
-                )}
+                      >
+                        {formatTopBarQuota(currentTopCarouselAccount)}
+                      </span>
+                      {currentTopCarouselAccount.remainingPct !== null && (
+                        <div className="hidden md:flex items-center gap-1.5 w-24 shrink-0">
+                          <div className="flex-1 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                            <div
+                              className={`h-full transition-all duration-300 ${
+                                currentTopCarouselAccount.health === "critical" ||
+                                currentTopCarouselAccount.health === "auth_error"
+                                  ? "bg-rose-500"
+                                  : currentTopCarouselAccount.health === "warning"
+                                  ? "bg-amber-400"
+                                  : "bg-emerald-500"
+                              }`}
+                              style={{
+                                width: `${Math.max(
+                                  4,
+                                  Math.min(100, currentTopCarouselAccount.remainingPct)
+                                )}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                      {currentTopCarouselAccount.nextResetAt && (
+                        <span className="hidden lg:inline-flex items-center gap-1 text-[11px] text-slate-400 font-mono shrink-0">
+                          <Clock className="w-3 h-3 text-amber-400/80" />
+                          {formatCountdown(currentTopCarouselAccount.nextResetAt, nowMs)}
+                        </span>
+                      )}
+                    </>
+                  );
+                })()}
               </button>
             ) : (
               <span className="text-slate-400 truncate">
@@ -813,22 +839,13 @@ export const App: React.FC = () => {
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
               {filteredAccounts.map((acc) => {
                 const spec = providerMap.get(acc.providerId);
-                const pct = acc.remainingPct;
-                const barColor =
-                  acc.health === "auth_error" || acc.health === "critical"
-                    ? "bg-rose-500"
-                    : acc.health === "warning"
-                    ? "bg-amber-400"
-                    : acc.health === "offline_cached"
-                    ? "bg-slate-500"
-                    : "bg-emerald-500";
 
                 return (
                   <div
                     key={acc.id}
                     className="rounded-2xl border border-slate-800/90 bg-slate-900/75 hover:border-slate-700 transition p-4 flex flex-col justify-between gap-3"
                   >
-                    <div className="space-y-2.5">
+                    <div className="space-y-3">
                       {/* Card Header */}
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
@@ -858,103 +875,16 @@ export const App: React.FC = () => {
                         <HealthPill health={acc.health} />
                       </div>
 
-                      {/* Quota Figure & Progress Bar */}
-                      <div className="rounded-xl bg-slate-950/70 border border-slate-800/70 p-3 space-y-2">
-                        <div className="flex items-baseline justify-between">
-                          <div>
-                            <div className="text-[11px] text-slate-400">
-                              {acc.quotaMode === "unlimited_local"
-                                ? "已装载本地模型"
-                                : "当前可用余量"}
-                            </div>
-                            <div className="text-xl font-bold text-white mt-0.5">
-                              {acc.quotaMode === "unlimited_local"
-                                ? `${acc.remaining ?? 0} 个模型`
-                                : acc.quotaMode === "percentage"
-                                ? `${acc.remaining?.toFixed(1) ?? "--"}%`
-                                : acc.quotaMode === "currency"
-                                ? formatMoney(acc.remaining, acc.currency)
-                                : acc.remaining !== null
-                                ? `${acc.remaining.toLocaleString()} ${acc.currency}`
-                                : "--"}
-                            </div>
-                          </div>
+                      {/* Dual-Window (5h + 1w) Telemetry Panel */}
+                      <QuotaDualWindowPanel account={acc} nowMs={nowMs} />
 
-                          <div className="text-right text-[11px] text-slate-400 space-y-0.5">
-                            {acc.total !== null && (
-                              <div>
-                                总额:{" "}
-                                {acc.quotaMode === "currency"
-                                  ? formatMoney(acc.total, acc.currency)
-                                  : acc.quotaMode === "percentage"
-                                  ? `${acc.total.toFixed(0)}%`
-                                  : acc.total}
-                              </div>
-                            )}
-                            {acc.used !== null && (
-                              <div>
-                                已用:{" "}
-                                {acc.quotaMode === "currency"
-                                  ? formatMoney(acc.used, acc.currency)
-                                  : acc.quotaMode === "percentage"
-                                  ? `${acc.used.toFixed(1)}%`
-                                  : acc.used}
-                              </div>
-                            )}
-                          </div>
+                      {/* Masked Secret / Sync Metadata */}
+                      {acc.maskedSecret && (
+                        <div className="flex items-center justify-between text-[11px] text-slate-500">
+                          <span>已托管凭证</span>
+                          <span className="font-mono">{acc.maskedSecret}</span>
                         </div>
-
-                        {pct !== null && (
-                          <div className="space-y-1">
-                            <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
-                              <div
-                                className={`h-full rounded-full transition-all ${barColor}`}
-                                style={{ width: `${Math.max(2, Math.min(100, pct))}%` }}
-                              />
-                            </div>
-                            <div className="flex justify-between text-[10px] text-slate-400">
-                              <span>剩余 {pct.toFixed(1)}%</span>
-                              <span>预警线 {acc.warnThresholdPct}%</span>
-                            </div>
-                          </div>
-                        )}
-
-                        {acc.notes && (
-                          <div
-                            className="text-[11px] text-slate-300/90 pt-1.5 border-t border-slate-800/70 leading-relaxed break-words"
-                            title={acc.notes}
-                          >
-                            {acc.notes}
-                          </div>
-                        )}
-
-                        {(acc.rateLimitRemainingReq !== null ||
-                          acc.rateLimitRemainingTok !== null) && (
-                          <div className="text-[11px] text-cyan-300/90 flex flex-wrap gap-2 pt-1 border-t border-slate-800/70">
-                            {acc.rateLimitRemainingReq !== null && (
-                              <span>RPM余量: {acc.rateLimitRemainingReq}</span>
-                            )}
-                            {acc.rateLimitRemainingTok !== null && (
-                              <span>TPM余量: {acc.rateLimitRemainingTok.toLocaleString()}</span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Reset Countdown & Metadata */}
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="inline-flex items-center gap-1 text-slate-400">
-                          <Clock className="w-3.5 h-3.5 text-amber-400/90" />
-                          {acc.nextResetAt
-                            ? formatCountdown(acc.nextResetAt, nowMs)
-                            : "无周期重置"}
-                        </span>
-                        {acc.maskedSecret && (
-                          <span className="font-mono text-[11px] text-slate-500">
-                            {acc.maskedSecret}
-                          </span>
-                        )}
-                      </div>
+                      )}
 
                       {acc.profileDir && (
                         <div

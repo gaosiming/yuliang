@@ -828,6 +828,19 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
                               previewAcc.label.length > 12
                                 ? `${previewAcc.label.slice(0, 11)}…`
                                 : previewAcc.label;
+                            const w5 = previewAcc.quotaWindows?.find((w) => w.kind === "5h");
+                            const w1 = previewAcc.quotaWindows?.find((w) => w.kind === "1w");
+                            const fmtWin = (w: NonNullable<typeof w5>) =>
+                              w.remainingPct !== null
+                                ? `${w.remainingPct.toFixed(0)}%`
+                                : w.remaining !== null
+                                ? `${w.remaining}`
+                                : "--";
+                            if (w5 && w1) {
+                              return `${dot} ${name} 5h:${fmtWin(w5)} 1w:${fmtWin(w1)}`;
+                            }
+                            if (w5) return `${dot} ${name} 5h:${fmtWin(w5)}`;
+                            if (w1) return `${dot} ${name} 1w:${fmtWin(w1)}`;
                             return `${dot} ${name} ${formatAccountQuotaBadge(previewAcc)}`;
                           })()}
                     </span>

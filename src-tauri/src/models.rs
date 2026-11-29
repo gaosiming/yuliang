@@ -100,6 +100,31 @@ pub struct DiscoveredAccount {
     pub local_estimate: Option<LocalUsageSummary>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaWindow {
+    /// Window identifier: "5h" | "1w" | custom
+    pub window_id: String,
+    /// Human-readable label, e.g. "5h 瞬时池", "1w 周粮仓"
+    pub label: String,
+    /// Kind for visual styling & grouping: "5h" | "1w" | "other"
+    pub kind: String,
+    /// Remaining percentage (0.0..=100.0) if known
+    pub remaining_pct: Option<f64>,
+    /// Remaining absolute amount if applicable
+    pub remaining: Option<f64>,
+    /// Total budget for this window if known
+    pub total: Option<f64>,
+    /// Used amount in this window if known
+    pub used: Option<f64>,
+    /// Unit: "%", "USD", "CNY", etc.
+    pub unit: String,
+    /// RFC3339 reset timestamp for this window
+    pub reset_at: Option<String>,
+    /// Optional breakdown detail (e.g. model groups)
+    pub detail: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalUsageSummary {
@@ -111,6 +136,14 @@ pub struct LocalUsageSummary {
     pub window_hours: Option<u32>,
     pub window_reset_at: Option<String>,
     pub models_seen: Vec<String>,
+    #[serde(default)]
+    pub weekly_estimated_cost_usd: Option<f64>,
+    #[serde(default)]
+    pub weekly_reset_at: Option<String>,
+    #[serde(default)]
+    pub five_hour_remaining_pct: Option<f64>,
+    #[serde(default)]
+    pub weekly_remaining_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -148,6 +181,8 @@ pub struct AccountRecord {
     pub total: Option<f64>,
     pub used: Option<f64>,
     pub remaining_pct: Option<f64>,
+    #[serde(default)]
+    pub quota_windows: Vec<QuotaWindow>,
     pub reset_policy: ResetPolicy,
     pub reset_interval_hours: Option<u32>,
     pub reset_day_of_month: Option<u32>,
@@ -185,6 +220,8 @@ pub struct CreateAccountInput {
     pub remaining: Option<f64>,
     pub total: Option<f64>,
     pub used: Option<f64>,
+    #[serde(default)]
+    pub quota_windows: Vec<QuotaWindow>,
     pub reset_policy: ResetPolicy,
     pub reset_interval_hours: Option<u32>,
     pub reset_day_of_month: Option<u32>,

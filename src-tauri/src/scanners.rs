@@ -672,14 +672,17 @@ pub fn parse_claude_code_local_usage(claude_dir: &Path) -> Option<LocalUsageSumm
     }
 
     let now = Utc::now();
-    let window_start = now - Duration::hours(5);
+    let window_5h_start = now - Duration::hours(5);
+    let window_1w_start = now - Duration::days(7);
     let mut input_tokens = 0u64;
     let mut output_tokens = 0u64;
     let mut cache_read_tokens = 0u64;
-    let mut estimated_cost = 0.0f64;
+    let mut estimated_cost_5h = 0.0f64;
+    let mut estimated_cost_1w = 0.0f64;
     let mut sessions = HashSet::new();
     let mut models = HashSet::new();
-    let mut earliest_in_window: Option<DateTime<Utc>> = None;
+    let mut earliest_5h: Option<DateTime<Utc>> = None;
+    let mut earliest_1w: Option<DateTime<Utc>> = None;
 
     for entry in WalkDir::new(&projects_dir)
         .max_depth(4)
@@ -690,11 +693,11 @@ pub fn parse_claude_code_local_usage(claude_dir: &Path) -> Option<LocalUsageSumm
         if p.extension().and_then(|s| s.to_str()) != Some("jsonl") {
             continue;
         }
-        // Quick skip files older than 24h
+        // Quick skip files older than 8 days
         if let Ok(meta) = p.metadata() {
             if let Ok(modified) = meta.modified() {
                 let mod_dt: DateTime<Utc> = modified.into();
-                if mod_dt < now - Duration::hours(24) {
+                if mod_dt < now - Duration::days(8) {
                     continue;
                 }
             }
@@ -710,14 +713,11 @@ pub fn parse_claude_code_local_usage(claude_dir: &Path) -> Option<LocalUsageSumm
                 .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
                 .map(|dt| dt.with_timezone(&Utc));
 
-            if let Some(dt) = ts {
-                if dt < window_start {
-                    continue;
-                }
-                if earliest_in_window.map_or(true, |e| dt < e) {
-                    earliest_in_window = Some(dt);
-                }
+            let in_1w = ts.map_or(true, |dt| dt >= window_1w_start);
+            if !in_1w {
+                continue;
             }
+            let in_5h = ts.map_or(true, |dt| dt >= window_5h_start);
 
             let msg = v.get("message").unwrap_or(&v);
             if let Some(usage) = msg.get("usage") {
@@ -732,29 +732,48 @@ pub fn parse_claude_code_local_usage(claude_dir: &Path) -> Option<LocalUsageSumm
                         .get("model")
                         .and_then(|m| m.as_str())
                         .unwrap_or("claude-sonnet");
-                    input_tokens += inp;
-                    output_tokens += out;
-                    cache_read_tokens += cache;
-                    estimated_cost += estimate_token_cost_usd(model, inp, out, cache);
-                    models.insert(model.to_string());
-                    if let Some(sid) = v.get("sessionId").and_then(|s| s.as_str()) {
-                        sessions.insert(sid.to_string());
+                    let cost = estimate_token_cost_usd(model, inp, out, cache);
+                    estimated_cost_1w += cost;
+                    if let Some(dt) = ts {
+                        if earliest_1w.map_or(true, |e| dt < e) {
+                            earliest_1w = Some(dt);
+                        }
+                    }
+                    if in_5h {
+                        if let Some(dt) = ts {
+                            if earliest_5h.map_or(true, |e| dt < e) {
+                                earliest_5h = Some(dt);
+                            }
+                        }
+                        input_tokens += inp;
+                        output_tokens += out;
+                        cache_read_tokens += cache;
+                        estimated_cost_5h += cost;
+                        models.insert(model.to_string());
+                        if let Some(sid) = v.get("sessionId").and_then(|s| s.as_str()) {
+                            sessions.insert(sid.to_string());
+                        }
                     }
                 }
             }
         }
     }
 
-    let reset_at = earliest_in_window.map(|e| (e + Duration::hours(5)).to_rfc3339());
+    let reset_5h = earliest_5h.map(|e| (e + Duration::hours(5)).to_rfc3339());
+    let reset_1w = earliest_1w.map(|e| (e + Duration::days(7)).to_rfc3339());
     Some(LocalUsageSummary {
         input_tokens,
         output_tokens,
         cache_read_tokens,
-        estimated_cost_usd: (estimated_cost * 10000.0).round() / 10000.0,
+        estimated_cost_usd: (estimated_cost_5h * 10000.0).round() / 10000.0,
         session_count: sessions.len() as u64,
         window_hours: Some(5),
-        window_reset_at: reset_at,
+        window_reset_at: reset_5h,
         models_seen: models.into_iter().collect(),
+        weekly_estimated_cost_usd: Some((estimated_cost_1w * 10000.0).round() / 10000.0),
+        weekly_reset_at: reset_1w,
+        five_hour_remaining_pct: None,
+        weekly_remaining_pct: None,
     })
 }
 
@@ -793,17 +812,51 @@ fn scan_codex_cli(
     }
 }
 
+fn parse_epoch_or_iso(val: &serde_json::Value) -> Option<String> {
+    if let Some(secs) = val.as_i64() {
+        let s = if secs > 10_000_000_000 { secs / 1000 } else { secs };
+        return chrono::TimeZone::timestamp_opt(&Utc, s, 0)
+            .single()
+            .map(|dt| dt.to_rfc3339());
+    }
+    if let Some(raw) = val.as_str() {
+        if let Ok(dt) = DateTime::parse_from_rfc3339(raw.trim()) {
+            return Some(dt.with_timezone(&Utc).to_rfc3339());
+        }
+        if let Ok(secs) = raw.trim().parse::<i64>() {
+            let s = if secs > 10_000_000_000 { secs / 1000 } else { secs };
+            return chrono::TimeZone::timestamp_opt(&Utc, s, 0)
+                .single()
+                .map(|dt| dt.to_rfc3339());
+        }
+    }
+    None
+}
+
 pub fn parse_codex_local_usage(codex_dir: &Path) -> Option<LocalUsageSummary> {
     let sessions_dir = codex_dir.join("sessions");
     if !sessions_dir.exists() {
         return None;
     }
     let now = Utc::now();
-    let window_start = now - Duration::hours(5);
-    let mut input_tokens = 0u64;
-    let mut output_tokens = 0u64;
-    let mut cache_read_tokens = 0u64;
+    let window_5h_start = now - Duration::hours(5);
+    let window_1w_start = now - Duration::days(7);
+    let mut input_tokens_5h = 0u64;
+    let mut output_tokens_5h = 0u64;
+    let mut cache_read_tokens_5h = 0u64;
+    let mut input_tokens_1w = 0u64;
+    let mut output_tokens_1w = 0u64;
+    let mut cache_read_tokens_1w = 0u64;
     let mut session_count = 0u64;
+    let mut earliest_5h: Option<DateTime<Utc>> = None;
+    let mut earliest_1w: Option<DateTime<Utc>> = None;
+
+    // Exact rate_limits snapshots emitted by Codex CLI in session JSONL logs (latest timestamp wins)
+    let mut latest_rl_ts: Option<DateTime<Utc>> = None;
+    let mut exact_5h_rem_pct: Option<f64> = None;
+    let mut exact_5h_reset: Option<String> = None;
+    let mut exact_1w_rem_pct: Option<f64> = None;
+    let mut exact_1w_reset: Option<String> = None;
 
     for entry in WalkDir::new(&sessions_dir)
         .max_depth(5)
@@ -814,44 +867,140 @@ pub fn parse_codex_local_usage(codex_dir: &Path) -> Option<LocalUsageSummary> {
         if p.extension().and_then(|s| s.to_str()) != Some("jsonl") {
             continue;
         }
-        if let Ok(meta) = p.metadata() {
-            if let Ok(modified) = meta.modified() {
-                let mod_dt: DateTime<Utc> = modified.into();
-                if mod_dt < window_start {
-                    continue;
-                }
+        let mod_dt: Option<DateTime<Utc>> = p
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .map(Into::into);
+        if let Some(dt) = mod_dt {
+            if dt < window_1w_start {
+                continue;
             }
         }
+
+        let in_5h_file = mod_dt.map_or(true, |dt| dt >= window_5h_start);
+        if let Some(dt) = mod_dt {
+            if earliest_1w.map_or(true, |e| dt < e) {
+                earliest_1w = Some(dt);
+            }
+            if in_5h_file && earliest_5h.map_or(true, |e| dt < e) {
+                earliest_5h = Some(dt);
+            }
+        }
+
         session_count += 1;
+        let mut sess_inp = 0u64;
+        let mut sess_out = 0u64;
+        let mut sess_cache = 0u64;
+
         if let Ok(raw) = fs::read_to_string(p) {
             for line in raw.lines() {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
                     if let Some(info) = v.pointer("/payload/info/total_token_usage") {
-                        input_tokens = input_tokens
+                        sess_inp = sess_inp
                             .max(info.get("input_tokens").and_then(|n| n.as_u64()).unwrap_or(0));
-                        output_tokens = output_tokens
+                        sess_out = sess_out
                             .max(info.get("output_tokens").and_then(|n| n.as_u64()).unwrap_or(0));
-                        cache_read_tokens = cache_read_tokens.max(
+                        sess_cache = sess_cache.max(
                             info.get("cached_input_tokens")
                                 .and_then(|n| n.as_u64())
                                 .unwrap_or(0),
                         );
                     }
+                    if let Some(rl) = v
+                        .pointer("/payload/rate_limits")
+                        .or_else(|| v.pointer("/payload/info/rate_limits"))
+                        .or_else(|| v.get("rate_limits"))
+                    {
+                        let ev_ts = v
+                            .get("timestamp")
+                            .and_then(|t| t.as_str())
+                            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                            .map(|dt| dt.with_timezone(&Utc))
+                            .or(mod_dt);
+                        let is_newer = match (ev_ts, latest_rl_ts) {
+                            (Some(a), Some(b)) => a >= b,
+                            (Some(_), None) => true,
+                            _ => exact_5h_rem_pct.is_none() && exact_1w_rem_pct.is_none(),
+                        };
+                        if is_newer {
+                            latest_rl_ts = ev_ts.or(latest_rl_ts);
+                            if let Some(primary) = rl.get("primary") {
+                                if let Some(used_pct) = primary
+                                    .get("used_percent")
+                                    .or_else(|| primary.get("usedPercent"))
+                                    .and_then(|n| n.as_f64())
+                                {
+                                    exact_5h_rem_pct = Some(((100.0 - used_pct).clamp(0.0, 100.0) * 10.0).round() / 10.0);
+                                }
+                                if let Some(rst) = primary
+                                    .get("resets_at")
+                                    .or_else(|| primary.get("resetsAt"))
+                                    .and_then(parse_epoch_or_iso)
+                                {
+                                    exact_5h_reset = Some(rst);
+                                }
+                            }
+                            if let Some(secondary) = rl.get("secondary") {
+                                if let Some(used_pct) = secondary
+                                    .get("used_percent")
+                                    .or_else(|| secondary.get("usedPercent"))
+                                    .and_then(|n| n.as_f64())
+                                {
+                                    exact_1w_rem_pct = Some(((100.0 - used_pct).clamp(0.0, 100.0) * 10.0).round() / 10.0);
+                                }
+                                if let Some(rst) = secondary
+                                    .get("resets_at")
+                                    .or_else(|| secondary.get("resetsAt"))
+                                    .and_then(parse_epoch_or_iso)
+                                {
+                                    exact_1w_reset = Some(rst);
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+
+        input_tokens_1w += sess_inp;
+        output_tokens_1w += sess_out;
+        cache_read_tokens_1w += sess_cache;
+        if in_5h_file {
+            input_tokens_5h += sess_inp;
+            output_tokens_5h += sess_out;
+            cache_read_tokens_5h += sess_cache;
+        }
     }
 
-    let cost = estimate_token_cost_usd("gpt-5", input_tokens, output_tokens, cache_read_tokens);
+    let cost_5h = estimate_token_cost_usd(
+        "gpt-5",
+        input_tokens_5h,
+        output_tokens_5h,
+        cache_read_tokens_5h,
+    );
+    let cost_1w = estimate_token_cost_usd(
+        "gpt-5",
+        input_tokens_1w,
+        output_tokens_1w,
+        cache_read_tokens_1w,
+    );
+    let fallback_5h_reset = earliest_5h.map(|e| (e + Duration::hours(5)).to_rfc3339());
+    let fallback_1w_reset = earliest_1w.map(|e| (e + Duration::days(7)).to_rfc3339());
+
     Some(LocalUsageSummary {
-        input_tokens,
-        output_tokens,
-        cache_read_tokens,
-        estimated_cost_usd: (cost * 10000.0).round() / 10000.0,
+        input_tokens: input_tokens_5h,
+        output_tokens: output_tokens_5h,
+        cache_read_tokens: cache_read_tokens_5h,
+        estimated_cost_usd: (cost_5h * 10000.0).round() / 10000.0,
         session_count,
         window_hours: Some(5),
-        window_reset_at: Some((now + Duration::hours(5)).to_rfc3339()),
+        window_reset_at: exact_5h_reset.or(fallback_5h_reset),
         models_seen: vec!["codex".to_string()],
+        weekly_estimated_cost_usd: Some((cost_1w * 10000.0).round() / 10000.0),
+        weekly_reset_at: exact_1w_reset.or(fallback_1w_reset),
+        five_hour_remaining_pct: exact_5h_rem_pct,
+        weekly_remaining_pct: exact_1w_rem_pct,
     })
 }
 

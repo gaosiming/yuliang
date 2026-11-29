@@ -18,8 +18,25 @@ import type {
   CreateAccountInput,
   ProviderSpec,
   QuotaMode,
+  QuotaWindow,
   ResetPolicy,
 } from "../types";
+
+function isoToDatetimeLocal(iso?: string | null): string {
+  if (!iso) return "";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(
+    dt.getHours()
+  )}:${pad(dt.getMinutes())}`;
+}
+
+function datetimeLocalToIso(val: string): string | null {
+  if (!val.trim()) return null;
+  const dt = new Date(val);
+  return Number.isNaN(dt.getTime()) ? null : dt.toISOString();
+}
 
 interface AccountModalProps {
   providers: ProviderSpec[];
@@ -90,6 +107,23 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   );
   const [notes, setNotes] = useState(editing?.notes || "");
 
+  // Dual-window (5h + 1w) optional manual calibration
+  const existing5h = seed?.quotaWindows?.find((w) => w.kind === "5h" || w.windowId === "5h");
+  const existing1w = seed?.quotaWindows?.find((w) => w.kind === "1w" || w.windowId === "1w");
+  const [showDualWindows, setShowDualWindows] = useState(Boolean(existing5h || existing1w));
+  const [win5hPct, setWin5hPct] = useState(
+    existing5h?.remainingPct !== null && existing5h?.remainingPct !== undefined
+      ? String(existing5h.remainingPct)
+      : ""
+  );
+  const [win5hReset, setWin5hReset] = useState(isoToDatetimeLocal(existing5h?.resetAt));
+  const [win1wPct, setWin1wPct] = useState(
+    existing1w?.remainingPct !== null && existing1w?.remainingPct !== undefined
+      ? String(existing1w.remainingPct)
+      : ""
+  );
+  const [win1wReset, setWin1wReset] = useState(isoToDatetimeLocal(existing1w?.resetAt));
+
   // Tier 4 Custom JSONPath Probe
   const [showProbe, setShowProbe] = useState(!!seed?.customProbe);
   const [probeUrl, setProbeUrl] = useState(seed?.customProbe?.url || "");
@@ -152,6 +186,51 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     }
   };
 
+  const buildQuotaWindows = (): QuotaWindow[] => {
+    const out: QuotaWindow[] = [];
+    const has5hInput = win5hPct.trim() !== "" || win5hReset.trim() !== "";
+    if (has5hInput) {
+      const parsed = win5hPct.trim() !== "" ? Number(win5hPct) : existing5h?.remainingPct ?? null;
+      const pct = parsed !== null && !Number.isNaN(parsed) ? Math.max(0, Math.min(100, parsed)) : null;
+      out.push({
+        windowId: "5h",
+        label: existing5h?.label || "5h 瞬时池",
+        kind: "5h",
+        remainingPct: pct,
+        remaining: pct ?? existing5h?.remaining ?? null,
+        total: pct !== null ? 100 : existing5h?.total ?? null,
+        used: pct !== null ? Number((100 - pct).toFixed(1)) : existing5h?.used ?? null,
+        unit: pct !== null ? "%" : existing5h?.unit || "%",
+        resetAt: datetimeLocalToIso(win5hReset),
+        detail: existing5h?.detail ?? null,
+      });
+    } else if (existing5h && !showDualWindows) {
+      out.push(existing5h);
+    }
+
+    const has1wInput = win1wPct.trim() !== "" || win1wReset.trim() !== "";
+    if (has1wInput) {
+      const parsed = win1wPct.trim() !== "" ? Number(win1wPct) : existing1w?.remainingPct ?? null;
+      const pct = parsed !== null && !Number.isNaN(parsed) ? Math.max(0, Math.min(100, parsed)) : null;
+      out.push({
+        windowId: "1w",
+        label: existing1w?.label || "1w 周粮仓",
+        kind: "1w",
+        remainingPct: pct,
+        remaining: pct ?? existing1w?.remaining ?? null,
+        total: pct !== null ? 100 : existing1w?.total ?? null,
+        used: pct !== null ? Number((100 - pct).toFixed(1)) : existing1w?.used ?? null,
+        unit: pct !== null ? "%" : existing1w?.unit || "%",
+        resetAt: datetimeLocalToIso(win1wReset),
+        detail: existing1w?.detail ?? null,
+      });
+    } else if (existing1w && !showDualWindows) {
+      out.push(existing1w);
+    }
+
+    return out;
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -177,6 +256,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       .map((s) => s.trim())
       .filter(Boolean);
 
+    const quotaWindows = buildQuotaWindows();
+
     try {
       if (editing) {
         const updated: AccountRecord = {
@@ -195,6 +276,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           currency,
           total: total ? Number(total) : null,
           remaining: remaining ? Number(remaining) : null,
+          quotaWindows,
           resetPolicy,
           resetIntervalHours: resetPolicy === "rolling_hours" ? Number(resetHours) || 5 : null,
           resetDayOfMonth: resetPolicy === "monthly" ? Number(resetDay) || 1 : null,
@@ -223,6 +305,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           remaining: remaining ? Number(remaining) : total ? Number(total) : null,
           total: total ? Number(total) : null,
           used: null,
+          quotaWindows,
           resetPolicy,
           resetIntervalHours: resetPolicy === "rolling_hours" ? Number(resetHours) || 5 : null,
           resetDayOfMonth: resetPolicy === "monthly" ? Number(resetDay) || 1 : null,
@@ -521,6 +604,115 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 text-slate-100"
               />
             </div>
+          </div>
+
+          {/* Optional Dual-Window (5h + 1w) Manual Calibration */}
+          <div className="rounded-xl border border-cyan-500/25 bg-slate-950/60 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowDualWindows(!showDualWindows)}
+              className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-slate-900/60"
+            >
+              <span className="flex items-center gap-2 text-xs font-medium text-cyan-300">
+                <Sparkles className="w-4 h-4" />
+                双周期额度窗口（5h 瞬时池 / 1w 周粮仓 · 自动同步或手动校准）
+              </span>
+              {showDualWindows ? (
+                <ChevronDown className="w-4 h-4 text-slate-400" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-slate-400" />
+              )}
+            </button>
+
+            {showDualWindows && (
+              <div className="px-4 pb-4 pt-2 border-t border-slate-800/80 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {/* 5h Window */}
+                <div className="rounded-xl border border-cyan-500/20 bg-cyan-500/5 p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-cyan-300">⚡ 5h 瞬时池</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setWin5hReset(
+                          isoToDatetimeLocal(new Date(Date.now() + 5 * 3600 * 1000).toISOString())
+                        )
+                      }
+                      className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25"
+                    >
+                      设为 5h 后
+                    </button>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      5h 剩余百分比（0~100，无 5h 限制可留空）
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step="0.1"
+                      value={win5hPct}
+                      onChange={(e) => setWin5hPct(e.target.value)}
+                      placeholder="例如 85"
+                      className="w-full rounded-lg bg-slate-900 border border-slate-800 px-2.5 py-1.5 text-xs text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">5h 刷新时间</label>
+                    <input
+                      type="datetime-local"
+                      value={win5hReset}
+                      onChange={(e) => setWin5hReset(e.target.value)}
+                      className="w-full rounded-lg bg-slate-900 border border-slate-800 px-2.5 py-1.5 text-xs text-slate-100"
+                    />
+                  </div>
+                </div>
+
+                {/* 1w Window */}
+                <div className="rounded-xl border border-indigo-500/20 bg-indigo-500/5 p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-indigo-300">📅 1w 周粮仓</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setWin1wReset(
+                          isoToDatetimeLocal(
+                            new Date(Date.now() + 7 * 86400 * 1000).toISOString()
+                          )
+                        )
+                      }
+                      className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-200 hover:bg-indigo-500/25"
+                    >
+                      设为 7 天后
+                    </button>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      1w 剩余百分比（0~100，无周限制可留空）
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step="0.1"
+                      value={win1wPct}
+                      onChange={(e) => setWin1wPct(e.target.value)}
+                      placeholder="例如 62"
+                      className="w-full rounded-lg bg-slate-900 border border-slate-800 px-2.5 py-1.5 text-xs text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">1w 刷新时间</label>
+                    <input
+                      type="datetime-local"
+                      value={win1wReset}
+                      onChange={(e) => setWin1wReset(e.target.value)}
+                      className="w-full rounded-lg bg-slate-900 border border-slate-800 px-2.5 py-1.5 text-xs text-slate-100"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Tier 4 Declarative Custom Probe Builder */}

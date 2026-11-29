@@ -14,7 +14,14 @@ import {
   Sparkles,
 } from "lucide-react";
 import * as PIXI from "pixi.js";
-import { api, formatCountdown, formatMoney, isTauriRuntime } from "../api";
+import {
+  api,
+  formatCountdown,
+  formatMoney,
+  isTauriRuntime,
+  resolveDualQuotaWindows,
+} from "../api";
+import { CompactDualWindowPills } from "../components/QuotaDualWindowPanel";
 import { YuLiangMascot } from "../components/YuLiangMascot";
 import type {
   AccountRecord,
@@ -467,19 +474,31 @@ export const PetApp: React.FC = () => {
               </span>
             </div>
 
-            {/* Row 2: Mini quota bar */}
-            {currentCarouselAccount.remainingPct !== null && (
-              <div className="h-1 w-full rounded-full bg-slate-800 overflow-hidden">
-                <div
-                  className={`h-full rounded-full transition-all duration-300 ${
-                    accountHealthColor(currentCarouselAccount.health).bar
-                  }`}
-                  style={{
-                    width: `${Math.max(3, Math.min(100, currentCarouselAccount.remainingPct))}%`,
-                  }}
-                />
-              </div>
-            )}
+            {/* Row 2: Dual 5h + 1w mini pills OR single progress bar */}
+            {(() => {
+              const dual = resolveDualQuotaWindows(currentCarouselAccount);
+              if (dual.fiveHour || dual.weekly) {
+                return (
+                  <CompactDualWindowPills
+                    account={currentCarouselAccount}
+                    nowMs={nowMs}
+                    size="pet"
+                  />
+                );
+              }
+              return currentCarouselAccount.remainingPct !== null ? (
+                <div className="h-1 w-full rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      accountHealthColor(currentCarouselAccount.health).bar
+                    }`}
+                    style={{
+                      width: `${Math.max(3, Math.min(100, currentCarouselAccount.remainingPct))}%`,
+                    }}
+                  />
+                </div>
+              ) : null;
+            })()}
 
             {/* Row 3: Secondary detail (reset countdown / pool note) + Carousel Controls */}
             <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400">

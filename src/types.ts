@@ -63,6 +63,23 @@ export interface LocalUsageSummary {
   windowHours: number | null;
   windowResetAt: string | null;
   modelsSeen: string[];
+  weeklyEstimatedCostUsd?: number | null;
+  weeklyResetAt?: string | null;
+  fiveHourRemainingPct?: number | null;
+  weeklyRemainingPct?: number | null;
+}
+
+export interface QuotaWindow {
+  windowId: string;
+  label: string;
+  kind: "5h" | "1w" | "other" | string;
+  remainingPct: number | null;
+  remaining: number | null;
+  total: number | null;
+  used: number | null;
+  unit: string;
+  resetAt: string | null;
+  detail: string | null;
 }
 
 export interface DiscoveredAccount {
@@ -111,6 +128,7 @@ export interface AccountRecord {
   total: number | null;
   used: number | null;
   remainingPct: number | null;
+  quotaWindows?: QuotaWindow[];
   resetPolicy: ResetPolicy;
   resetIntervalHours: number | null;
   resetDayOfMonth: number | null;
@@ -146,6 +164,7 @@ export interface CreateAccountInput {
   remaining: number | null;
   total: number | null;
   used: number | null;
+  quotaWindows?: QuotaWindow[];
   resetPolicy: ResetPolicy;
   resetIntervalHours: number | null;
   resetDayOfMonth: number | null;

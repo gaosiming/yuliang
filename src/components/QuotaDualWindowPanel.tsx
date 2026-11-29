@@ -1,0 +1,525 @@
+import React, { useId } from "react";
+import { CalendarClock, Infinity as InfinityIcon, RotateCw, Zap } from "lucide-react";
+import {
+  formatMoney,
+  formatResetClock,
+  formatShortCountdown,
+  formatWindowValue,
+  resolveDualQuotaWindows,
+} from "../api";
+import type { AccountRecord, QuotaWindow } from "../types";
+
+interface RingGaugeProps {
+  pct: number | null;
+  variant: "5h" | "1w";
+  warnThreshold: number;
+  unlimited?: boolean;
+  centerText: string;
+}
+
+const RingGauge: React.FC<RingGaugeProps> = ({
+  pct,
+  variant,
+  warnThreshold,
+  unlimited = false,
+  centerText,
+}) => {
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const gradId = `ring-${variant}-${uid}`;
+
+  const size = 46;
+  const stroke = 4.2;
+  const radius = (size - stroke) / 2;
+  const circumference = 2 * Math.PI * radius;
+
+  const isCritical = pct !== null && pct <= Math.min(10, warnThreshold * 0.5);
+  const isWarning = pct !== null && !isCritical && pct <= warnThreshold;
+
+  const [stopA, stopB] = isCritical
+    ? ["#fb7185", "#e11d48"]
+    : isWarning
+    ? ["#fcd34d", "#f59e0b"]
+    : variant === "5h"
+    ? ["#22d3ee", "#34d399"]
+    : ["#818cf8", "#38bdf8"];
+
+  const clamped = pct !== null ? Math.max(0, Math.min(100, pct)) : 0;
+  const dashOffset = circumference * (1 - clamped / 100);
+
+  return (
+    <div className="relative w-[46px] h-[46px] shrink-0 flex items-center justify-center">
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="-rotate-90">
+        <defs>
+          <linearGradient id={gradId} x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor={stopA} />
+            <stop offset="100%" stopColor={stopB} />
+          </linearGradient>
+        </defs>
+        {/* Track */}
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={radius}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={stroke}
+          strokeDasharray={unlimited || pct === null ? "3 3" : undefined}
+          className={unlimited ? "text-slate-700/60" : "text-slate-800/90"}
+        />
+        {/* Active Progress Arc */}
+        {!unlimited && pct !== null && (
+          <circle
+            cx={size / 2}
+            cy={size / 2}
+            r={radius}
+            fill="none"
+            stroke={`url(#${gradId})`}
+            strokeWidth={stroke}
+            strokeLinecap="round"
+            strokeDasharray={circumference}
+            strokeDashoffset={dashOffset}
+            className="transition-all duration-500 ease-out"
+          />
+        )}
+      </svg>
+      <div className="absolute inset-0 flex items-center justify-center">
+        {unlimited ? (
+          <InfinityIcon className="w-4 h-4 text-slate-500" />
+        ) : (
+          <span
+            className={`text-[10px] font-bold font-mono tabular-nums leading-none ${
+              isCritical
+                ? "text-rose-300"
+                : isWarning
+                ? "text-amber-300"
+                : variant === "5h"
+                ? "text-cyan-200"
+                : "text-indigo-200"
+            }`}
+          >
+            {centerText}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+};
+
+interface WindowTileProps {
+  variant: "5h" | "1w";
+  window: QuotaWindow | null;
+  warnThreshold: number;
+  nowMs: number;
+  fallbackHint: string;
+  fallbackSub: string;
+}
+
+const WindowBentoTile: React.FC<WindowTileProps> = ({
+  variant,
+  window: win,
+  warnThreshold,
+  nowMs,
+  fallbackHint,
+  fallbackSub,
+}) => {
+  const is5h = variant === "5h";
+
+  if (!win) {
+    return (
+      <div className="rounded-xl border border-dashed border-slate-800/90 bg-slate-950/45 p-2.5 flex items-center gap-2.5 min-w-0">
+        <RingGauge
+          pct={null}
+          variant={variant}
+          warnThreshold={warnThreshold}
+          unlimited
+          centerText="∞"
+        />
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="flex items-center gap-1 text-[10px] font-medium text-slate-500">
+            {is5h ? (
+              <Zap className="w-3 h-3 text-slate-500 shrink-0" />
+            ) : (
+              <CalendarClock className="w-3 h-3 text-slate-500 shrink-0" />
+            )}
+            <span className="truncate">{is5h ? "5h 窗口" : "1w 周窗口"}</span>
+          </div>
+          <div className="text-xs font-semibold text-slate-400 truncate">{fallbackHint}</div>
+          <div className="text-[10px] text-slate-500 truncate">{fallbackSub}</div>
+        </div>
+      </div>
+    );
+  }
+
+  const pct = win.remainingPct;
+  const isCritical = pct !== null && pct <= Math.min(10, warnThreshold * 0.5);
+  const isWarning = pct !== null && !isCritical && pct <= warnThreshold;
+
+  const borderTone = isCritical
+    ? "border-rose-500/45 bg-gradient-to-br from-rose-500/15 via-slate-950/85 to-slate-950/90"
+    : isWarning
+    ? "border-amber-500/40 bg-gradient-to-br from-amber-500/10 via-slate-950/85 to-slate-950/90"
+    : is5h
+    ? "border-cyan-500/25 bg-gradient-to-br from-cyan-500/10 via-slate-950/85 to-emerald-500/5"
+    : "border-indigo-500/25 bg-gradient-to-br from-indigo-500/10 via-slate-950/85 to-sky-500/5";
+
+  const shortCd = formatShortCountdown(win.resetAt, nowMs);
+  const clockStr = formatResetClock(win.resetAt, nowMs);
+  const ringText =
+    pct !== null
+      ? `${pct.toFixed(0)}%`
+      : win.used !== null
+      ? `$${win.used < 10 ? win.used.toFixed(1) : win.used.toFixed(0)}`
+      : "--";
+
+  const mainValue = formatWindowValue(win);
+
+  return (
+    <div
+      className={`rounded-xl border ${borderTone} p-2.5 flex items-center gap-2.5 min-w-0 transition`}
+      title={win.detail ? `${win.label} · ${win.detail}` : win.label}
+    >
+      <RingGauge
+        pct={pct}
+        variant={variant}
+        warnThreshold={warnThreshold}
+        centerText={ringText}
+      />
+
+      <div className="min-w-0 flex-1 space-y-1">
+        {/* Window tag + value */}
+        <div className="flex items-center justify-between gap-1">
+          <span
+            className={`inline-flex items-center gap-1 text-[10px] font-semibold tracking-wide ${
+              isCritical
+                ? "text-rose-300"
+                : isWarning
+                ? "text-amber-300"
+                : is5h
+                ? "text-cyan-300"
+                : "text-indigo-300"
+            }`}
+          >
+            {is5h ? <Zap className="w-3 h-3 shrink-0" /> : <CalendarClock className="w-3 h-3 shrink-0" />}
+            {is5h ? "5h 瞬时" : "1w 周额"}
+          </span>
+          {win.used !== null && pct !== null && (
+            <span className="text-[9px] text-slate-500 font-mono shrink-0">
+              用{(100 - pct).toFixed(0)}%
+            </span>
+          )}
+        </div>
+
+        <div className="text-sm font-bold text-white leading-tight truncate tabular-nums">
+          {mainValue}
+        </div>
+
+        {/* Reset countdown + exact clock pill */}
+        <div className="flex items-center gap-1 text-[10px] leading-none min-w-0">
+          <RotateCw
+            className={`w-2.5 h-2.5 shrink-0 ${
+              shortCd ? (is5h ? "text-cyan-400/80" : "text-indigo-400/80") : "text-slate-600"
+            }`}
+          />
+          {shortCd ? (
+            <span className="truncate text-slate-300 font-mono" title={clockStr || undefined}>
+              {shortCd}
+              {clockStr && <span className="text-slate-500 font-sans ml-1">({clockStr})</span>}
+            </span>
+          ) : (
+            <span className="text-slate-500 truncate">
+              {pct !== null && pct >= 99.5 ? "满血待机" : "待记录刷新"}
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface QuotaDualWindowPanelProps {
+  account: AccountRecord;
+  nowMs: number;
+}
+
+/**
+ * Designed Dual-Window Quota Telemetry Panel for account cards.
+ * - Always presents both 5h burst window & 1w weekly window with circular ring gauges,
+ *   countdowns, and exact local refresh clock times.
+ * - Gracefully handles accounts with only 5h, only 1w, both, or pure monetary balance / local models.
+ */
+export const QuotaDualWindowPanel: React.FC<QuotaDualWindowPanelProps> = ({
+  account,
+  nowMs,
+}) => {
+  const { fiveHour, weekly } = resolveDualQuotaWindows(account);
+  const hasAnyWindow = Boolean(fiveHour || weekly);
+
+  const pct = account.remainingPct;
+  const barColor =
+    account.health === "auth_error" || account.health === "critical"
+      ? "bg-rose-500"
+      : account.health === "warning"
+      ? "bg-amber-400"
+      : account.health === "offline_cached"
+      ? "bg-slate-500"
+      : "bg-emerald-500";
+
+  // Show top balance header when account is monetary/local/tokens OR doesn't have dual percentage windows
+  const showBalanceHero =
+    !hasAnyWindow ||
+    account.quotaMode === "currency" ||
+    account.quotaMode === "unlimited_local" ||
+    account.quotaMode === "tokens" ||
+    account.quotaMode === "requests";
+
+  // Parse model-pool breakdown chips from window detail (e.g. "Gemini 92% · Claude/GPT 80%")
+  const poolChips: Array<{ windowTag: string; text: string }> = [];
+  if (fiveHour?.detail) {
+    for (const part of fiveHour.detail.split("·").map((s) => s.trim()).filter(Boolean)) {
+      poolChips.push({ windowTag: "5h", text: part });
+    }
+  }
+  if (weekly?.detail) {
+    for (const part of weekly.detail.split("·").map((s) => s.trim()).filter(Boolean)) {
+      poolChips.push({ windowTag: "1w", text: part });
+    }
+  }
+
+  const fiveHourFallbackSub =
+    account.quotaMode === "unlimited_local"
+      ? "本地推理不限速"
+      : account.quotaMode === "currency"
+      ? "按余额扣费"
+      : "无短时限流";
+
+  const weeklyFallbackHint =
+    account.resetPolicy === "monthly"
+      ? "按月重置"
+      : account.resetPolicy === "daily"
+      ? "每日重置"
+      : "无 1w 限制";
+
+  const weeklyFallbackSub =
+    account.nextResetAt && (account.resetPolicy === "monthly" || account.resetPolicy === "daily")
+      ? `↻ ${formatShortCountdown(account.nextResetAt, nowMs) || "即将刷新"}`
+      : account.quotaMode === "currency"
+      ? "余额长期有效"
+      : "不限周总量";
+
+  return (
+    <div className="space-y-2.5">
+      {/* Monetary / Local / Primary Balance Strip */}
+      {showBalanceHero && (
+        <div className="rounded-xl bg-slate-950/70 border border-slate-800/80 p-3 space-y-2">
+          <div className="flex items-baseline justify-between gap-2">
+            <div>
+              <div className="text-[11px] text-slate-400">
+                {account.quotaMode === "unlimited_local"
+                  ? "已装载本地模型"
+                  : account.quotaMode === "currency"
+                  ? "账户可用余额"
+                  : "当前可用余量"}
+              </div>
+              <div className="text-xl font-bold text-white mt-0.5 tabular-nums">
+                {account.quotaMode === "unlimited_local"
+                  ? `${account.remaining ?? 0} 个模型`
+                  : account.quotaMode === "percentage"
+                  ? `${account.remaining?.toFixed(1) ?? "--"}%`
+                  : account.quotaMode === "currency"
+                  ? formatMoney(account.remaining, account.currency)
+                  : account.remaining !== null
+                  ? `${account.remaining.toLocaleString()} ${account.currency}`
+                  : "--"}
+              </div>
+            </div>
+
+            <div className="text-right text-[11px] text-slate-400 space-y-0.5 tabular-nums">
+              {account.total !== null && (
+                <div>
+                  总额:{" "}
+                  {account.quotaMode === "currency"
+                    ? formatMoney(account.total, account.currency)
+                    : account.quotaMode === "percentage"
+                    ? `${account.total.toFixed(0)}%`
+                    : account.total}
+                </div>
+              )}
+              {account.used !== null && (
+                <div>
+                  已用:{" "}
+                  {account.quotaMode === "currency"
+                    ? formatMoney(account.used, account.currency)
+                    : account.quotaMode === "percentage"
+                    ? `${account.used.toFixed(1)}%`
+                    : account.used}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {pct !== null && (
+            <div className="space-y-1">
+              <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all ${barColor}`}
+                  style={{ width: `${Math.max(2, Math.min(100, pct))}%` }}
+                />
+              </div>
+              <div className="flex justify-between text-[10px] text-slate-400">
+                <span>剩余 {pct.toFixed(1)}%</span>
+                <span>预警线 {account.warnThresholdPct}%</span>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Dual-Window Telemetry Bento Stage: 5h Burst + 1w Weekly */}
+      <div className="grid grid-cols-2 gap-2">
+        <WindowBentoTile
+          variant="5h"
+          window={fiveHour}
+          warnThreshold={account.warnThresholdPct}
+          nowMs={nowMs}
+          fallbackHint="无 5h 限制"
+          fallbackSub={fiveHourFallbackSub}
+        />
+        <WindowBentoTile
+          variant="1w"
+          window={weekly}
+          warnThreshold={account.warnThresholdPct}
+          nowMs={nowMs}
+          fallbackHint={weeklyFallbackHint}
+          fallbackSub={weeklyFallbackSub}
+        />
+      </div>
+
+      {/* Model Pool Breakdown Micro-Chips (e.g. Antigravity Gemini / Claude / Argon) */}
+      {poolChips.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {poolChips.slice(0, 6).map((chip, idx) => (
+            <span
+              key={`${chip.windowTag}-${idx}`}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] border ${
+                chip.windowTag === "5h"
+                  ? "border-cyan-500/20 bg-cyan-500/10 text-cyan-200/90"
+                  : "border-indigo-500/20 bg-indigo-500/10 text-indigo-200/90"
+              }`}
+            >
+              <span className="opacity-70 font-mono">{chip.windowTag}</span>
+              <span>{chip.text}</span>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* Additional notes (only when not redundant with poolChips) & rate limits */}
+      {account.notes && poolChips.length === 0 && (
+        <div
+          className="text-[11px] text-slate-300/90 px-2.5 py-1.5 rounded-lg bg-slate-950/50 border border-slate-800/60 leading-relaxed break-words"
+          title={account.notes}
+        >
+          {account.notes}
+        </div>
+      )}
+
+      {(account.rateLimitRemainingReq !== null || account.rateLimitRemainingTok !== null) && (
+        <div className="text-[11px] text-cyan-300/90 flex flex-wrap gap-2 px-2.5 py-1 rounded-lg bg-cyan-500/5 border border-cyan-500/15">
+          {account.rateLimitRemainingReq !== null && (
+            <span>RPM余量: {account.rateLimitRemainingReq}</span>
+          )}
+          {account.rateLimitRemainingTok !== null && (
+            <span>TPM余量: {account.rateLimitRemainingTok.toLocaleString()}</span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+interface CompactDualWindowPillsProps {
+  account: AccountRecord;
+  nowMs: number;
+  size?: "topbar" | "pet";
+}
+
+/**
+ * Compact dual-window (5h + 1w) mini pill badges for Top Header Carousel & Live2D Pet Ticker.
+ */
+export const CompactDualWindowPills: React.FC<CompactDualWindowPillsProps> = ({
+  account,
+  nowMs,
+  size = "topbar",
+}) => {
+  const { fiveHour, weekly } = resolveDualQuotaWindows(account);
+  if (!fiveHour && !weekly) {
+    return null;
+  }
+
+  const renderPill = (variant: "5h" | "1w", w: QuotaWindow | null) => {
+    const is5h = variant === "5h";
+    if (!w) {
+      return (
+        <span
+          className={`inline-flex items-center gap-1 rounded-md border border-dashed border-slate-700/80 bg-slate-900/60 text-slate-500 ${
+            size === "pet" ? "px-1.5 py-0.5 text-[9px]" : "px-2 py-0.5 text-[10px]"
+          }`}
+        >
+          <span className="font-mono">{variant}</span>
+          <span>无限</span>
+        </span>
+      );
+    }
+    const pct = w.remainingPct;
+    const isCrit = pct !== null && pct <= 10;
+    const isWarn = pct !== null && !isCrit && pct <= account.warnThresholdPct;
+    const cd = formatShortCountdown(w.resetAt, nowMs);
+    const clk = formatResetClock(w.resetAt, nowMs);
+    const val = formatWindowValue(w);
+
+    const tone = isCrit
+      ? "border-rose-500/40 bg-rose-500/15 text-rose-200"
+      : isWarn
+      ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
+      : is5h
+      ? "border-cyan-500/30 bg-cyan-500/15 text-cyan-200"
+      : "border-indigo-500/30 bg-indigo-500/15 text-indigo-200";
+
+    const barTone = isCrit
+      ? "bg-rose-400"
+      : isWarn
+      ? "bg-amber-400"
+      : is5h
+      ? "bg-cyan-400"
+      : "bg-indigo-400";
+
+    return (
+      <span
+        className={`relative overflow-hidden inline-flex items-center gap-1 rounded-md border font-mono tabular-nums ${tone} ${
+          size === "pet" ? "px-1.5 py-0.5 text-[9px] flex-1 justify-between" : "px-2 py-0.5 text-[10px]"
+        }`}
+        title={clk ? `${w.label} · ${clk} 刷新` : w.label}
+      >
+        <span className="inline-flex items-center gap-0.5 shrink-0">
+          {is5h ? <Zap className="w-2.5 h-2.5" /> : <CalendarClock className="w-2.5 h-2.5" />}
+          <span className="opacity-80">{variant}</span>
+          <strong className="font-semibold text-white">{val}</strong>
+        </span>
+        {cd && <span className="opacity-75 text-[9px] truncate">↻{cd}</span>}
+        {pct !== null && (
+          <span
+            className={`absolute bottom-0 left-0 h-[2px] ${barTone} transition-all duration-300`}
+            style={{ width: `${Math.max(4, Math.min(100, pct))}%` }}
+          />
+        )}
+      </span>
+    );
+  };
+
+  return (
+    <div className={`flex items-center gap-1.5 ${size === "pet" ? "w-full" : "shrink-0"}`}>
+      {renderPill("5h", fiveHour)}
+      {renderPill("1w", weekly)}
+    </div>
+  );
+};

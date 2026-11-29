@@ -78,6 +78,7 @@ impl AppStorage {
                 enabled INTEGER NOT NULL DEFAULT 1,
                 custom_probe_json TEXT,
                 notes TEXT,
+                quota_windows_json TEXT NOT NULL DEFAULT '[]',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -119,6 +120,10 @@ impl AppStorage {
         // Backward-compatible migrations for existing local SQLite databases
         let _ = conn.execute("ALTER TABLE accounts ADD COLUMN account_group TEXT", []);
         let _ = conn.execute("ALTER TABLE accounts ADD COLUMN profile_dir TEXT", []);
+        let _ = conn.execute(
+            "ALTER TABLE accounts ADD COLUMN quota_windows_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        );
         Ok(())
     }
 
@@ -133,7 +138,8 @@ impl AppStorage {
                         warn_threshold_amount, remind_before_minutes, health, sync_mode,
                         last_synced_at, last_error, rate_limit_remaining_req,
                         rate_limit_remaining_tok, rate_limit_reset, enabled,
-                        custom_probe_json, notes, account_group, profile_dir
+                        custom_probe_json, notes, account_group, profile_dir,
+                        COALESCE(quota_windows_json, '[]')
                  FROM accounts
                  ORDER BY enabled DESC, updated_at DESC",
             )
@@ -161,7 +167,8 @@ impl AppStorage {
                         warn_threshold_amount, remind_before_minutes, health, sync_mode,
                         last_synced_at, last_error, rate_limit_remaining_req,
                         rate_limit_remaining_tok, rate_limit_reset, enabled,
-                        custom_probe_json, notes, account_group, profile_dir
+                        custom_probe_json, notes, account_group, profile_dir,
+                        COALESCE(quota_windows_json, '[]')
                  FROM accounts WHERE id = ?1",
             )
             .map_err(|e| e.to_string())?;
@@ -186,6 +193,8 @@ impl AppStorage {
         let sync_mode = serde_json::to_string(&account.sync_mode).unwrap_or_else(|_| "\"offline_cached\"".into());
         let tags_json = serde_json::to_string(&account.tags).unwrap_or_else(|_| "[]".into());
         let sources_json = serde_json::to_string(&account.sources).unwrap_or_else(|_| "[]".into());
+        let quota_windows_json =
+            serde_json::to_string(&account.quota_windows).unwrap_or_else(|_| "[]".into());
         let custom_probe_json = account
             .custom_probe
             .as_ref()
@@ -200,7 +209,7 @@ impl AppStorage {
                 remind_before_minutes, health, sync_mode, last_synced_at, last_error,
                 rate_limit_remaining_req, rate_limit_remaining_tok, rate_limit_reset,
                 enabled, custom_probe_json, notes, created_at, updated_at,
-                account_group, profile_dir
+                account_group, profile_dir, quota_windows_json
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10, ?11, ?12, ?13,
@@ -209,7 +218,7 @@ impl AppStorage {
                 ?23, ?24, ?25, ?26, ?27,
                 ?28, ?29, ?30,
                 ?31, ?32, ?33, ?34, ?35,
-                ?36, ?37
+                ?36, ?37, ?38
             )
             ON CONFLICT(id) DO UPDATE SET
                 provider_id = excluded.provider_id,
@@ -228,6 +237,7 @@ impl AppStorage {
                 total = excluded.total,
                 used = excluded.used,
                 remaining_pct = excluded.remaining_pct,
+                quota_windows_json = excluded.quota_windows_json,
                 reset_policy = excluded.reset_policy,
                 reset_interval_hours = excluded.reset_interval_hours,
                 reset_day_of_month = excluded.reset_day_of_month,
@@ -284,6 +294,7 @@ impl AppStorage {
                 now,
                 account.account_group,
                 account.profile_dir,
+                quota_windows_json,
             ],
         )
         .map_err(|e| format!("upsert account failed: {e}"))?;
@@ -567,6 +578,7 @@ fn row_to_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<AccountRecord> {
     let sync_mode_s: String = row.get(24)?;
     let enabled_i: i64 = row.get(30)?;
     let probe_s: Option<String> = row.get(31)?;
+    let windows_s: String = row.get(35).unwrap_or_else(|_| "[]".to_string());
 
     Ok(AccountRecord {
         id: row.get(0)?,
@@ -587,6 +599,7 @@ fn row_to_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<AccountRecord> {
         total: row.get(13)?,
         used: row.get(14)?,
         remaining_pct: row.get(15)?,
+        quota_windows: serde_json::from_str(&windows_s).unwrap_or_default(),
         reset_policy: serde_json::from_str(&reset_policy_s).unwrap_or(ResetPolicy::None),
         reset_interval_hours: row.get(17)?,
         reset_day_of_month: row.get(18)?,

@@ -7,6 +7,8 @@ use chrono::{DateTime, TimeZone, Utc};
 use regex::Regex;
 use serde_json::Value;
 
+use crate::models::QuotaWindow;
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LocalEndpointCandidate {
     pub host: String,
@@ -21,6 +23,7 @@ pub struct QuotaBucket {
     pub group_name: String,
     pub window_label: String,
     pub is_five_hour: bool,
+    pub is_weekly: bool,
     pub remaining_pct: f64,
     pub reset_time: Option<String>,
 }
@@ -33,6 +36,7 @@ pub struct AntigravityQuotaSnapshot {
     pub summary_note: String,
     pub source_detail: String,
     pub has_five_hour_window: bool,
+    pub quota_windows: Vec<QuotaWindow>,
 }
 
 /// Returns candidate paths where the `agy` CLI binary is commonly installed.
@@ -844,23 +848,43 @@ pub fn parse_quota_summary_json(root: &Value) -> Vec<QuotaBucket> {
             .join(" ")
             .to_lowercase();
 
-            let (window_label, is_five_hour) = if hint.contains("5h")
+            let (window_label, is_five_hour, is_weekly) = if hint.contains("5h")
                 || hint.contains("five")
                 || hint.contains("5-hour")
                 || hint.contains("5 hour")
                 || hint.contains("session")
+                || hint.contains("short")
             {
-                ("5h".to_string(), true)
-            } else if hint.contains("week") || hint.contains("7d") {
-                ("周".to_string(), false)
+                ("5h".to_string(), true, false)
+            } else if hint.contains("week")
+                || hint.contains("7d")
+                || hint.contains("1w")
+                || hint.contains("seven")
+            {
+                ("1w".to_string(), false, true)
+            } else if let Some(ref rt) = reset_time {
+                // Infer window cadence from reset horizon when explicit label is absent
+                if let Ok(dt) = DateTime::parse_from_rfc3339(rt) {
+                    let delta_hrs = (dt.with_timezone(&Utc) - Utc::now()).num_hours();
+                    if (0..=6).contains(&delta_hrs) {
+                        ("5h".to_string(), true, false)
+                    } else if (20..=200).contains(&delta_hrs) {
+                        ("1w".to_string(), false, true)
+                    } else {
+                        ("周期".to_string(), false, false)
+                    }
+                } else {
+                    ("周期".to_string(), false, false)
+                }
             } else {
-                ("周期".to_string(), false)
+                ("周期".to_string(), false, false)
             };
 
             out.push(QuotaBucket {
                 group_name: group_name.clone(),
                 window_label,
                 is_five_hour,
+                is_weekly,
                 remaining_pct: pct,
                 reset_time,
             });
@@ -957,6 +981,7 @@ pub fn parse_user_status_fallback_buckets(root: &Value) -> Vec<QuotaBucket> {
             group_name,
             window_label: "5h".to_string(),
             is_five_hour: true,
+            is_weekly: false,
             remaining_pct,
             reset_time,
         })
@@ -1021,6 +1046,67 @@ fn epoch_to_rfc3339(val: i64) -> Option<String> {
     Utc.timestamp_opt(secs, 0).single().map(|dt| dt.to_rfc3339())
 }
 
+fn aggregate_window(
+    buckets: &[&QuotaBucket],
+    window_id: &str,
+    label: &str,
+    kind: &str,
+) -> Option<QuotaWindow> {
+    if buckets.is_empty() {
+        return None;
+    }
+    let mut min_pct = 100.0_f64;
+    let mut min_reset: Option<String> = None;
+    let mut soonest_active: Option<(DateTime<Utc>, String)> = None;
+    let mut soonest_any: Option<(DateTime<Utc>, String)> = None;
+    let mut details: Vec<String> = Vec::new();
+
+    for b in buckets {
+        let short_name = shorten_group_name(&b.group_name);
+        details.push(format!("{short_name} {:.0}%", b.remaining_pct));
+        if b.remaining_pct < min_pct {
+            min_pct = b.remaining_pct;
+            min_reset = b.reset_time.clone();
+        }
+        if let Some(rt) = &b.reset_time {
+            if let Ok(dt) = DateTime::parse_from_rfc3339(rt) {
+                let utc = dt.with_timezone(&Utc);
+                if soonest_any.as_ref().map_or(true, |(cur, _)| utc < *cur) {
+                    soonest_any = Some((utc, rt.clone()));
+                }
+                if b.remaining_pct < 99.95
+                    && soonest_active.as_ref().map_or(true, |(cur, _)| utc < *cur)
+                {
+                    soonest_active = Some((utc, rt.clone()));
+                }
+            }
+        }
+    }
+
+    let pct = (min_pct * 10.0).round() / 10.0;
+    let reset_at = min_reset
+        .filter(|_| min_pct < 99.95)
+        .or_else(|| soonest_active.map(|(_, s)| s))
+        .or_else(|| soonest_any.map(|(_, s)| s));
+
+    Some(QuotaWindow {
+        window_id: window_id.to_string(),
+        label: label.to_string(),
+        kind: kind.to_string(),
+        remaining_pct: Some(pct),
+        remaining: Some(pct),
+        total: Some(100.0),
+        used: Some(((100.0 - pct).max(0.0) * 10.0).round() / 10.0),
+        unit: "%".to_string(),
+        reset_at,
+        detail: if details.is_empty() {
+            None
+        } else {
+            Some(details.join(" · "))
+        },
+    })
+}
+
 fn build_snapshot(
     buckets: Vec<QuotaBucket>,
     email: Option<String>,
@@ -1057,6 +1143,17 @@ fn build_snapshot(
         .filter(|_| min_pct < 99.95)
         .or_else(|| soonest_active_reset.map(|(_, s)| s));
 
+    let five_hour_buckets: Vec<&QuotaBucket> = buckets.iter().filter(|b| b.is_five_hour).collect();
+    let weekly_buckets: Vec<&QuotaBucket> = buckets.iter().filter(|b| b.is_weekly).collect();
+
+    let mut quota_windows = Vec::new();
+    if let Some(w5) = aggregate_window(&five_hour_buckets, "5h", "5h 瞬时池", "5h") {
+        quota_windows.push(w5);
+    }
+    if let Some(w1) = aggregate_window(&weekly_buckets, "1w", "1w 周粮仓", "1w") {
+        quota_windows.push(w1);
+    }
+
     // Group buckets by display name for clean readable summary note
     let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for b in &buckets {
@@ -1091,6 +1188,7 @@ fn build_snapshot(
         summary_note,
         source_detail,
         has_five_hour_window: has_five_hour,
+        quota_windows,
     }
 }
 
@@ -1194,9 +1292,21 @@ mod tests {
             snap.next_reset_at.as_deref(),
             Some("2026-12-04T09:00:00+00:00")
         );
-        assert!(snap.summary_note.contains("Gemini: 5h 78% / 周 85%"));
-        assert!(snap.summary_note.contains("Claude/GPT: 周 50%") || snap.summary_note.contains("Claude/GPT: 周 49%"));
-        assert!(snap.summary_note.contains("Argon: 周 0%"));
+        assert!(snap.summary_note.contains("Gemini: 5h 78% / 1w 85%"));
+        assert!(
+            snap.summary_note.contains("Claude/GPT: 1w 50%")
+                || snap.summary_note.contains("Claude/GPT: 1w 49%")
+        );
+        assert!(snap.summary_note.contains("Argon: 1w 0%"));
+
+        // Structured dual windows: both 5h and 1w populated with exact reset timestamps
+        assert_eq!(snap.quota_windows.len(), 2);
+        let w5 = snap.quota_windows.iter().find(|w| w.kind == "5h").unwrap();
+        assert_eq!(w5.remaining_pct, Some(78.0));
+        assert_eq!(w5.reset_at.as_deref(), Some("2026-11-28T18:00:00+00:00"));
+        let w1 = snap.quota_windows.iter().find(|w| w.kind == "1w").unwrap();
+        assert_eq!(w1.remaining_pct, Some(0.0));
+        assert_eq!(w1.reset_at.as_deref(), Some("2026-12-04T09:00:00+00:00"));
     }
 
     #[test]

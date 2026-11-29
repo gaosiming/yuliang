@@ -4,14 +4,87 @@ use serde_json::Value;
 
 use crate::antigravity::probe_antigravity_local;
 use crate::models::{
-    AccountRecord, CustomProbeConfig, HealthStatus, ProviderCategory, QuotaMode, ResetPolicy,
-    SyncMode,
+    AccountRecord, CustomProbeConfig, HealthStatus, LocalUsageSummary, ProviderCategory, QuotaMode,
+    QuotaWindow, ResetPolicy, SyncMode,
 };
 use crate::registry::find_provider;
 use crate::scanners::{
     expand_tilde, extract_credentials_from_profile, parse_claude_code_local_usage,
     parse_codex_local_usage,
 };
+
+fn build_local_dual_windows(
+    summary: &LocalUsageSummary,
+    budget_5h: Option<f64>,
+) -> Vec<QuotaWindow> {
+    let mut windows = Vec::new();
+
+    // 5h rolling window
+    if let Some(pct_5h) = summary.five_hour_remaining_pct {
+        windows.push(QuotaWindow {
+            window_id: "5h".to_string(),
+            label: "5h 瞬时池".to_string(),
+            kind: "5h".to_string(),
+            remaining_pct: Some(pct_5h),
+            remaining: Some(pct_5h),
+            total: Some(100.0),
+            used: Some(round4((100.0 - pct_5h).max(0.0))),
+            unit: "%".to_string(),
+            reset_at: summary.window_reset_at.clone(),
+            detail: None,
+        });
+    } else {
+        let used_5h = round4(summary.estimated_cost_usd);
+        let rem_5h = budget_5h.map(|t| round4((t - used_5h).max(0.0)));
+        let pct_5h = match (rem_5h, budget_5h) {
+            (Some(r), Some(t)) if t > 0.0 => Some(round4((r / t * 100.0).clamp(0.0, 100.0))),
+            _ => None,
+        };
+        windows.push(QuotaWindow {
+            window_id: "5h".to_string(),
+            label: "5h 瞬时池".to_string(),
+            kind: "5h".to_string(),
+            remaining_pct: pct_5h,
+            remaining: rem_5h,
+            total: budget_5h,
+            used: Some(used_5h),
+            unit: "USD".to_string(),
+            reset_at: summary.window_reset_at.clone(),
+            detail: None,
+        });
+    }
+
+    // 1w weekly window
+    if let Some(pct_1w) = summary.weekly_remaining_pct {
+        windows.push(QuotaWindow {
+            window_id: "1w".to_string(),
+            label: "1w 周粮仓".to_string(),
+            kind: "1w".to_string(),
+            remaining_pct: Some(pct_1w),
+            remaining: Some(pct_1w),
+            total: Some(100.0),
+            used: Some(round4((100.0 - pct_1w).max(0.0))),
+            unit: "%".to_string(),
+            reset_at: summary.weekly_reset_at.clone(),
+            detail: None,
+        });
+    } else if let Some(used_1w) = summary.weekly_estimated_cost_usd {
+        windows.push(QuotaWindow {
+            window_id: "1w".to_string(),
+            label: "1w 周粮仓".to_string(),
+            kind: "1w".to_string(),
+            remaining_pct: None,
+            remaining: None,
+            total: None,
+            used: Some(round4(used_1w)),
+            unit: "USD".to_string(),
+            reset_at: summary.weekly_reset_at.clone(),
+            detail: None,
+        });
+    }
+
+    windows
+}
 
 /// 4-Tier Universal Quota Refresh Engine.
 /// - Offline mode: skips network calls, runs Tier 3 local log parsing + Tier 4 reset window math.
@@ -43,8 +116,9 @@ pub async fn refresh_account_quota(
                     account.remaining = Some(round4(rem));
                 }
                 if summary.window_reset_at.is_some() {
-                    account.next_reset_at = summary.window_reset_at;
+                    account.next_reset_at = summary.window_reset_at.clone();
                 }
+                account.quota_windows = build_local_dual_windows(&summary, account.total);
                 account.sync_mode = SyncMode::LocalLogEstimate;
                 account.last_synced_at = Some(Utc::now().to_rfc3339());
                 account.last_error = None;
@@ -62,13 +136,28 @@ pub async fn refresh_account_quota(
 
         if let Some(dir) = target_dir {
             if let Some(summary) = parse_codex_local_usage(&dir) {
-                account.used = Some(summary.estimated_cost_usd);
-                if let Some(total) = account.total {
-                    account.remaining = Some(round4((total - summary.estimated_cost_usd).max(0.0)));
+                if let Some(pct_5h) = summary.five_hour_remaining_pct {
+                    let effective_pct = summary
+                        .weekly_remaining_pct
+                        .map(|w| w.min(pct_5h))
+                        .unwrap_or(pct_5h);
+                    account.quota_mode = QuotaMode::Percentage;
+                    account.currency = "%".to_string();
+                    account.remaining = Some(round4(effective_pct));
+                    account.total = Some(100.0);
+                    account.used = Some(round4((100.0 - effective_pct).max(0.0)));
+                    account.remaining_pct = Some(round4(effective_pct));
+                } else {
+                    account.used = Some(summary.estimated_cost_usd);
+                    if let Some(total) = account.total {
+                        account.remaining =
+                            Some(round4((total - summary.estimated_cost_usd).max(0.0)));
+                    }
                 }
                 if summary.window_reset_at.is_some() {
-                    account.next_reset_at = summary.window_reset_at;
+                    account.next_reset_at = summary.window_reset_at.clone();
                 }
+                account.quota_windows = build_local_dual_windows(&summary, account.total);
                 account.sync_mode = SyncMode::LocalLogEstimate;
                 account.last_synced_at = Some(Utc::now().to_rfc3339());
                 account.last_error = None;
@@ -164,6 +253,7 @@ pub async fn refresh_account_quota(
                 account.total = Some(100.0);
                 account.used = Some(round4((100.0 - snap.remaining_pct).max(0.0)));
                 account.remaining_pct = Some(round4(snap.remaining_pct));
+                account.quota_windows = snap.quota_windows;
                 if let Some(reset) = snap.next_reset_at {
                     account.next_reset_at = Some(reset);
                 }
