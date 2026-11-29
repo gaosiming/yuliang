@@ -9,6 +9,10 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
+use crate::broadcast::{
+    build_validated_broadcast, verify_token_against_apps, BroadcastBroker,
+    BroadcastValidationError, PairingRequestInput, PetBroadcastRequest, PetBroadcastResult,
+};
 use crate::models::{
     AccountRecord, AppSettings, PetAlertEvent, PetMood, QuotaMode, SyncMode,
 };
@@ -248,6 +252,7 @@ pub fn spawn_embed_bridge(
     app: AppHandle,
     storage: Arc<AppStorage>,
     hub: EmbedBridgeHub,
+    broker: BroadcastBroker,
     port: u16,
 ) {
     tauri::async_runtime::spawn(async move {
@@ -263,11 +268,106 @@ pub fn spawn_embed_bridge(
             let app_c = app.clone();
             let storage_c = storage.clone();
             let hub_c = hub.clone();
+            let broker_c = broker.clone();
             tokio::spawn(async move {
-                let _ = handle_connection(stream, app_c, storage_c, hub_c).await;
+                let _ = handle_connection(stream, app_c, storage_c, hub_c, broker_c).await;
             });
         }
     });
+}
+
+async fn read_http_request(stream: &mut TcpStream) -> std::io::Result<Option<String>> {
+    const MAX_REQ_BYTES: usize = 32 * 1024;
+    let mut raw = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+    let mut header_end: Option<usize> = None;
+    let mut expected_total: Option<usize> = None;
+
+    loop {
+        let n = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            stream.read(&mut chunk),
+        )
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "http read timeout"))??;
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&chunk[..n]);
+        if header_end.is_none() {
+            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                let end = pos + 4;
+                header_end = Some(end);
+                let head_str = String::from_utf8_lossy(&raw[..pos]);
+                let content_len = head_str
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        if k.eq_ignore_ascii_case("content-length") {
+                            v.trim().parse::<usize>().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0)
+                    .min(MAX_REQ_BYTES);
+                expected_total = Some(end + content_len);
+            }
+        }
+        if let Some(total) = expected_total {
+            if raw.len() >= total {
+                break;
+            }
+        }
+        if raw.len() >= MAX_REQ_BYTES {
+            break;
+        }
+    }
+
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(String::from_utf8_lossy(&raw).into_owned()))
+}
+
+fn extract_query_param(raw_path: &str, key: &str) -> Option<String> {
+    let query = raw_path.split_once('?')?.1;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_bearer_token(headers: &HashMap<String, String>) -> String {
+    if let Some(auth) = headers.get("authorization") {
+        let trimmed = auth.trim();
+        if let Some(tok) = trimmed
+            .strip_prefix("Bearer ")
+            .or_else(|| trimmed.strip_prefix("bearer "))
+        {
+            return tok.trim().to_string();
+        }
+    }
+    headers
+        .get("x-yuliang-token")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+fn validation_error_json(err: &BroadcastValidationError) -> String {
+    let mut obj = serde_json::json!({
+        "ok": false,
+        "error": err.code,
+        "message": err.message,
+    });
+    if let Some(retry) = err.retry_after_seconds {
+        obj["retryAfterSeconds"] = serde_json::json!(retry);
+    }
+    obj.to_string()
 }
 
 async fn handle_connection(
@@ -275,13 +375,11 @@ async fn handle_connection(
     app: AppHandle,
     storage: Arc<AppStorage>,
     hub: EmbedBridgeHub,
+    broker: BroadcastBroker,
 ) -> std::io::Result<()> {
-    let mut buf = [0u8; 8192];
-    let n = stream.read(&mut buf).await?;
-    if n == 0 {
+    let Some(req) = read_http_request(&mut stream).await? else {
         return Ok(());
-    }
-    let req = String::from_utf8_lossy(&buf[..n]);
+    };
     let (head, body_raw) = req.split_once("\r\n\r\n").unwrap_or((&req, ""));
     let mut lines = head.lines();
     let request_line = lines.next().unwrap_or("");
@@ -290,22 +388,18 @@ async fn handle_connection(
     let raw_path = parts.next().unwrap_or("/");
     let path = raw_path.split('?').next().unwrap_or("/");
 
-    let origin = lines
-        .find_map(|line| {
-            let (k, v) = line.split_once(':')?;
-            if k.eq_ignore_ascii_case("origin") {
-                Some(v.trim().to_string())
-            } else {
-                None
-            }
-        })
-        .unwrap_or_default();
-
+    let mut headers = HashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.trim().to_lowercase(), v.trim().to_string());
+        }
+    }
+    let origin = headers.get("origin").cloned().unwrap_or_default();
     let cors_origin = allowed_cors_origin(&origin);
 
     if method == "OPTIONS" {
         let resp = format!(
-            "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: {cors_origin}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: 0\r\n\r\n"
+            "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: {cors_origin}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-YuLiang-Token\r\nContent-Length: 0\r\n\r\n"
         );
         stream.write_all(resp.as_bytes()).await?;
         return Ok(());
@@ -315,10 +409,20 @@ async fn handle_connection(
         ("GET", "/api/v1/health") => {
             let body = serde_json::json!({
                 "service": "yuliang-embed-bridge",
-                "protocolVersion": 1,
+                "protocolVersion": 2,
                 "version": env!("CARGO_PKG_VERSION"),
                 "loopbackOnly": true,
-                "capabilities": ["provider-quotas", "carousel", "sse", "pet-embed", "external-events"]
+                "capabilities": [
+                    "provider-quotas",
+                    "carousel",
+                    "sse",
+                    "pet-embed",
+                    "external-events",
+                    "interactive-broadcast",
+                    "broadcast-auth",
+                    "broadcast-feedback",
+                    "broadcast-pairing"
+                ]
             })
             .to_string();
             write_json(&mut stream, 200, &cors_origin, &body).await?;
@@ -385,6 +489,269 @@ async fn handle_connection(
                 r#"{"ok":true,"status":"refresh_started"}"#,
             )
             .await?;
+        }
+        ("POST", "/api/v1/broadcast/pair") => {
+            match serde_json::from_str::<PairingRequestInput>(body_raw.trim()) {
+                Ok(pair_in) => match broker.create_pairing(pair_in) {
+                    Ok(pair) => {
+                        let _ = app.emit("pet://pairing-request", &pair);
+                        let body = serde_json::json!({
+                            "ok": true,
+                            "pairId": pair.pair_id,
+                            "status": pair.status,
+                            "pollUrl": format!("/api/v1/broadcast/pair/{}", pair.pair_id),
+                            "message": "配对请求已推送到余粮桌宠，请等待用户在桌面确认批准"
+                        })
+                        .to_string();
+                        write_json(&mut stream, 202, &cors_origin, &body).await?;
+                    }
+                    Err(err) => {
+                        write_json(&mut stream, err.status, &cors_origin, &validation_error_json(&err))
+                            .await?;
+                    }
+                },
+                Err(_) => {
+                    write_json(
+                        &mut stream,
+                        400,
+                        &cors_origin,
+                        r#"{"ok":false,"error":"invalid_pairing_payload","message":"配对请求 JSON 格式非法"}"#,
+                    )
+                    .await?;
+                }
+            }
+        }
+        ("GET", p) if p.starts_with("/api/v1/broadcast/pair/") => {
+            let pair_id = p.trim_start_matches("/api/v1/broadcast/pair/");
+            match broker.poll_pairing(pair_id) {
+                Some((status, app_id, token)) => {
+                    let mut body = serde_json::json!({
+                        "ok": true,
+                        "pairId": pair_id,
+                        "appId": app_id,
+                        "status": status,
+                    });
+                    if let Some(tok) = token {
+                        body["token"] = serde_json::json!(tok);
+                    }
+                    write_json(&mut stream, 200, &cors_origin, &body.to_string()).await?;
+                }
+                None => {
+                    write_json(
+                        &mut stream,
+                        404,
+                        &cors_origin,
+                        r#"{"ok":false,"error":"pairing_not_found","message":"配对记录不存在或已过期"}"#,
+                    )
+                    .await?;
+                }
+            }
+        }
+        ("POST", "/api/v1/broadcasts") => {
+            let token = extract_bearer_token(&headers);
+            let apps = storage.list_bridge_apps().unwrap_or_default();
+            let authed = match verify_token_against_apps(&token, &apps) {
+                Ok(a) => a.clone(),
+                Err(err) => {
+                    write_json(&mut stream, err.status, &cors_origin, &validation_error_json(&err))
+                        .await?;
+                    return Ok(());
+                }
+            };
+            if let Err(err) = broker.check_rate_limit(&authed) {
+                write_json(&mut stream, err.status, &cors_origin, &validation_error_json(&err))
+                    .await?;
+                return Ok(());
+            }
+            let req_body = match serde_json::from_str::<PetBroadcastRequest>(body_raw.trim()) {
+                Ok(r) => r,
+                Err(_) => {
+                    write_json(
+                        &mut stream,
+                        400,
+                        &cors_origin,
+                        r#"{"ok":false,"error":"invalid_broadcast_payload","message":"广播 JSON 格式非法"}"#,
+                    )
+                    .await?;
+                    return Ok(());
+                }
+            };
+            let msg = match build_validated_broadcast(req_body, &authed) {
+                Ok(m) => m,
+                Err(err) => {
+                    write_json(&mut stream, err.status, &cors_origin, &validation_error_json(&err))
+                        .await?;
+                    return Ok(());
+                }
+            };
+
+            storage.touch_bridge_app_last_used(&authed.app_id);
+            let _notify = broker.insert_broadcast(msg.clone());
+            let _ = app.emit("pet://broadcast", &msg);
+            hub.publish("broadcast-created", &msg);
+
+            // Auto-expire broadcast after TTL if user did not respond
+            let broker_exp = broker.clone();
+            let hub_exp = hub.clone();
+            let app_exp = app.clone();
+            let exp_id = msg.id.clone();
+            let exp_app_id = msg.app_id.clone();
+            let exp_meta = msg.metadata.clone();
+            let ttl = msg.ttl_seconds;
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(ttl as u64)).await;
+                let expired_result = PetBroadcastResult {
+                    broadcast_id: exp_id.clone(),
+                    app_id: exp_app_id,
+                    outcome: "expired".to_string(),
+                    action_id: None,
+                    action_label: None,
+                    reply_text: None,
+                    next_action_executed: None,
+                    responded_at: Utc::now().to_rfc3339(),
+                    metadata: exp_meta,
+                };
+                if let Some((updated, callback_url)) =
+                    broker_exp.resolve_broadcast(&exp_id, expired_result.clone())
+                {
+                    let _ = app_exp.emit("pet://broadcast-resolved", &updated);
+                    hub_exp.publish("broadcast-result", &expired_result);
+                    if let Some(cb) = callback_url {
+                        let _ = reqwest::Client::new()
+                            .post(cb)
+                            .timeout(std::time::Duration::from_secs(3))
+                            .json(&expired_result)
+                            .send()
+                            .await;
+                    }
+                }
+            });
+
+            let body = serde_json::json!({
+                "ok": true,
+                "broadcast": msg,
+                "waitUrl": format!("/api/v1/broadcasts/{}/wait", msg.id),
+            })
+            .to_string();
+            write_json(&mut stream, 201, &cors_origin, &body).await?;
+        }
+        ("GET", "/api/v1/broadcasts") => {
+            let token = extract_bearer_token(&headers);
+            let apps = storage.list_bridge_apps().unwrap_or_default();
+            let authed = match verify_token_against_apps(&token, &apps) {
+                Ok(a) => a.clone(),
+                Err(err) => {
+                    write_json(&mut stream, err.status, &cors_origin, &validation_error_json(&err))
+                        .await?;
+                    return Ok(());
+                }
+            };
+            let list = broker.list_broadcasts(Some(&authed.app_id));
+            let body = serde_json::json!({ "ok": true, "items": list }).to_string();
+            write_json(&mut stream, 200, &cors_origin, &body).await?;
+        }
+        ("GET", p) if p.starts_with("/api/v1/broadcasts/") && p.ends_with("/wait") => {
+            let token = extract_bearer_token(&headers);
+            let apps = storage.list_bridge_apps().unwrap_or_default();
+            let authed = match verify_token_against_apps(&token, &apps) {
+                Ok(a) => a.clone(),
+                Err(err) => {
+                    write_json(&mut stream, err.status, &cors_origin, &validation_error_json(&err))
+                        .await?;
+                    return Ok(());
+                }
+            };
+            let id = p
+                .trim_start_matches("/api/v1/broadcasts/")
+                .trim_end_matches("/wait");
+            let Some((msg, notify)) = broker.get_broadcast(id) else {
+                write_json(
+                    &mut stream,
+                    404,
+                    &cors_origin,
+                    r#"{"ok":false,"error":"broadcast_not_found","message":"广播记录不存在"}"#,
+                )
+                .await?;
+                return Ok(());
+            };
+            if msg.app_id != authed.app_id {
+                write_json(
+                    &mut stream,
+                    403,
+                    &cors_origin,
+                    r#"{"ok":false,"error":"forbidden","message":"无权读取其他应用的广播结果"}"#,
+                )
+                .await?;
+                return Ok(());
+            }
+
+            let mut timed_out = false;
+            let final_msg = if msg.status == "pending" {
+                let timeout_ms = extract_query_param(raw_path, "timeoutMs")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(30_000)
+                    .clamp(1_000, 60_000);
+                if tokio::time::timeout(
+                    std::time::Duration::from_millis(timeout_ms),
+                    notify.notified(),
+                )
+                .await
+                .is_err()
+                {
+                    timed_out = true;
+                }
+                broker
+                    .get_broadcast(id)
+                    .map(|(m, _)| m)
+                    .unwrap_or(msg)
+            } else {
+                msg
+            };
+
+            let body = serde_json::json!({
+                "ok": true,
+                "broadcastId": final_msg.id,
+                "status": final_msg.status,
+                "timedOut": timed_out,
+                "result": final_msg.result,
+            })
+            .to_string();
+            write_json(&mut stream, 200, &cors_origin, &body).await?;
+        }
+        ("GET", p) if p.starts_with("/api/v1/broadcasts/") => {
+            let token = extract_bearer_token(&headers);
+            let apps = storage.list_bridge_apps().unwrap_or_default();
+            let authed = match verify_token_against_apps(&token, &apps) {
+                Ok(a) => a.clone(),
+                Err(err) => {
+                    write_json(&mut stream, err.status, &cors_origin, &validation_error_json(&err))
+                        .await?;
+                    return Ok(());
+                }
+            };
+            let id = p.trim_start_matches("/api/v1/broadcasts/");
+            let Some((msg, _)) = broker.get_broadcast(id) else {
+                write_json(
+                    &mut stream,
+                    404,
+                    &cors_origin,
+                    r#"{"ok":false,"error":"broadcast_not_found","message":"广播记录不存在"}"#,
+                )
+                .await?;
+                return Ok(());
+            };
+            if msg.app_id != authed.app_id {
+                write_json(
+                    &mut stream,
+                    403,
+                    &cors_origin,
+                    r#"{"ok":false,"error":"forbidden","message":"无权读取其他应用的广播结果"}"#,
+                )
+                .await?;
+                return Ok(());
+            }
+            let body = serde_json::json!({ "ok": true, "broadcast": msg }).to_string();
+            write_json(&mut stream, 200, &cors_origin, &body).await?;
         }
         ("POST", "/api/v1/external-event") => {
             match serde_json::from_str::<ExternalEventInput>(body_raw.trim()) {
@@ -518,9 +885,13 @@ async fn write_json(
 ) -> std::io::Result<()> {
     let reason = match status {
         200 => "OK",
+        201 => "Created",
         202 => "Accepted",
         400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
+        429 => "Too Many Requests",
         _ => "Error",
     };
     let resp = format!(

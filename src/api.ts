@@ -2,15 +2,20 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AccountRecord,
   AppSettings,
+  AuthorizedBridgeApp,
   CreateAccountInput,
+  CreateBridgeAppInput,
   CustomPetPackManifest,
   DashboardSummary,
   DiscoveredAccount,
   GeneratePetPackInput,
+  IssuedBridgeAppToken,
   Live2DModelInfo,
+  PetBroadcastMessage,
   PetStatePayload,
   ProviderSpec,
   QuotaWindow,
+  RespondBroadcastInput,
   ScanOptions,
   ScanReport,
 } from "./types";
@@ -62,6 +67,19 @@ export const api = {
   deleteLive2dModel: (modelId: string) =>
     invoke<void>("delete_live2d_model", { modelId }),
   testPetAlert: () => invoke<void>("test_pet_alert"),
+  setPetBubbleExpanded: (expanded: boolean, extraHeight?: number) =>
+    invoke<void>("set_pet_bubble_expanded", { expanded, extraHeight }),
+  listBridgeApps: () => invoke<AuthorizedBridgeApp[]>("list_bridge_apps"),
+  createBridgeApp: (input: CreateBridgeAppInput) =>
+    invoke<IssuedBridgeAppToken>("create_bridge_app", { input }),
+  toggleBridgeApp: (appId: string, enabled: boolean) =>
+    invoke<void>("toggle_bridge_app", { appId, enabled }),
+  deleteBridgeApp: (appId: string) => invoke<void>("delete_bridge_app", { appId }),
+  listRecentBroadcasts: () => invoke<PetBroadcastMessage[]>("list_recent_broadcasts"),
+  respondPetBroadcast: (input: RespondBroadcastInput) =>
+    invoke<PetBroadcastMessage | null>("respond_pet_broadcast", { input }),
+  respondPairingRequest: (pairId: string, approved: boolean) =>
+    invoke<AuthorizedBridgeApp | null>("respond_pairing_request", { pairId, approved }),
 };
 
 export function formatCountdown(isoDate: string | null, nowMs: number): string {

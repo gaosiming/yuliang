@@ -28,6 +28,7 @@ import {
   type BuiltInMascotId,
   type PetActionId,
 } from "./petMotion";
+import { BroadcastDebugPanel } from "./BroadcastDebugPanel";
 import { StarfleetMascot } from "./StarfleetMascot";
 import { YuLiangMascot } from "./YuLiangMascot";
 import type { CustomPetPackManifest, Live2DModelInfo, PetMood } from "../types";
@@ -47,6 +48,7 @@ export interface PetDebugPreviewPayload {
 interface PetDebugStudioProps {
   standalone?: boolean;
   initialMascot?: BuiltInMascotId;
+  initialTab?: "motion" | "broadcast";
   onClose?: () => void;
   onAppliedModelId?: (modelId: string | null) => void;
 }
@@ -83,9 +85,11 @@ const STANDALONE_DEBUG_URL = "http://localhost:1420/pet-debug.html";
 export const PetDebugStudio: React.FC<PetDebugStudioProps> = ({
   standalone = false,
   initialMascot = "starfleet",
+  initialTab = "motion",
   onClose,
   onAppliedModelId,
 }) => {
+  const [studioTab, setStudioTab] = useState<"motion" | "broadcast">(initialTab);
   const [target, setTarget] = useState<DebugTarget>({ kind: "builtin", mascot: initialMascot });
   const [importedModels, setImportedModels] = useState<Live2DModelInfo[]>([]);
   const [selectedPack, setSelectedPack] = useState<CustomPetPackManifest | null>(null);
@@ -660,7 +664,36 @@ export const PetDebugStudio: React.FC<PetDebugStudioProps> = ({
         </div>
       </div>
 
+      {/* Studio Sub-Navigation Tabs */}
+      <div className="px-5 py-2 border-b border-slate-800/80 bg-slate-900/50 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setStudioTab("motion")}
+          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+            studioTab === "motion"
+              ? "bg-cyan-500/20 text-cyan-200 border border-cyan-400/50"
+              : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/70"
+          }`}
+        >
+          🎭 桌宠动作与 Live2D 调试
+        </button>
+        <button
+          type="button"
+          onClick={() => setStudioTab("broadcast")}
+          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 ${
+            studioTab === "broadcast"
+              ? "bg-amber-500/20 text-amber-200 border border-amber-400/50"
+              : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/70"
+          }`}
+        >
+          📡 服务广播与安全调试（鉴权 / 交互回执 / 下一级跳转）
+        </button>
+      </div>
+
       {/* Main Split Workspace */}
+      {studioTab === "broadcast" ? (
+        <BroadcastDebugPanel />
+      ) : (
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-y-auto">
         {/* Left: Interactive Live Preview Stage */}
         <div className="lg:col-span-6 p-4 flex flex-col gap-3 border-b lg:border-b-0 lg:border-r border-slate-800/80">
@@ -1325,6 +1358,7 @@ const PetStage = () => <StarfleetMascot mood="happy" interactive autoIdleActions
           )}
         </div>
       </div>
+      )}
     </div>
   );
 

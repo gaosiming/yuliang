@@ -8,6 +8,7 @@ use chrono::Utc;
 use rusqlite::{params, Connection};
 use sha2::{Digest, Sha256};
 
+use crate::broadcast::AuthorizedBridgeApp;
 use crate::models::{
     AccountRecord, AppSettings, CustomProbeConfig, HealthStatus, Live2DModelInfo, ProviderCategory,
     QuotaMode, ResetPolicy, SnapshotHistoryPoint, SyncMode,
@@ -112,6 +113,19 @@ impl AppStorage {
             CREATE TABLE IF NOT EXISTS alert_cooldowns (
                 alert_key TEXT PRIMARY KEY,
                 fired_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS bridge_apps (
+                app_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                token_hash TEXT NOT NULL,
+                token_preview TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                allowed_schemes_json TEXT NOT NULL DEFAULT '[]',
+                allowed_apps_json TEXT NOT NULL DEFAULT '[]',
+                max_per_minute INTEGER NOT NULL DEFAULT 20,
+                created_at TEXT NOT NULL,
+                last_used_at TEXT
             );
             ",
         )
@@ -565,6 +579,100 @@ impl AppStorage {
         let mut map = self.load_fallback_map();
         map.remove(account_id);
         self.save_fallback_map(&map)
+    }
+
+    pub fn list_bridge_apps(&self) -> Result<Vec<AuthorizedBridgeApp>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT app_id, name, token_hash, token_preview, enabled, allowed_schemes_json, allowed_apps_json, max_per_minute, created_at, last_used_at
+                 FROM bridge_apps ORDER BY created_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                let enabled_i: i64 = row.get(4)?;
+                let schemes_s: String = row.get(5)?;
+                let apps_s: String = row.get(6)?;
+                let max_pm: i64 = row.get(7)?;
+                Ok(AuthorizedBridgeApp {
+                    app_id: row.get(0)?,
+                    name: row.get(1)?,
+                    token_hash: row.get(2)?,
+                    token_preview: row.get(3)?,
+                    enabled: enabled_i != 0,
+                    allowed_schemes: serde_json::from_str(&schemes_s).unwrap_or_default(),
+                    allowed_apps: serde_json::from_str(&apps_s).unwrap_or_default(),
+                    max_per_minute: max_pm.clamp(1, 120) as u32,
+                    created_at: row.get(8)?,
+                    last_used_at: row.get(9)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_bridge_app(&self, app: &AuthorizedBridgeApp) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let schemes_json = serde_json::to_string(&app.allowed_schemes).unwrap_or_else(|_| "[]".into());
+        let apps_json = serde_json::to_string(&app.allowed_apps).unwrap_or_else(|_| "[]".into());
+        conn.execute(
+            "INSERT INTO bridge_apps (app_id, name, token_hash, token_preview, enabled, allowed_schemes_json, allowed_apps_json, max_per_minute, created_at, last_used_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(app_id) DO UPDATE SET
+               name = excluded.name,
+               token_hash = excluded.token_hash,
+               token_preview = excluded.token_preview,
+               enabled = excluded.enabled,
+               allowed_schemes_json = excluded.allowed_schemes_json,
+               allowed_apps_json = excluded.allowed_apps_json,
+               max_per_minute = excluded.max_per_minute",
+            params![
+                app.app_id,
+                app.name,
+                app.token_hash,
+                app.token_preview,
+                if app.enabled { 1i64 } else { 0i64 },
+                schemes_json,
+                apps_json,
+                app.max_per_minute as i64,
+                app.created_at,
+                app.last_used_at,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn set_bridge_app_enabled(&self, app_id: &str, enabled: bool) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE bridge_apps SET enabled = ?2 WHERE app_id = ?1",
+            params![app_id, if enabled { 1i64 } else { 0i64 }],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_bridge_app(&self, app_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM bridge_apps WHERE app_id = ?1", params![app_id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn touch_bridge_app_last_used(&self, app_id: &str) {
+        if let Ok(conn) = self.conn.lock() {
+            let now = Utc::now().to_rfc3339();
+            let _ = conn.execute(
+                "UPDATE bridge_apps SET last_used_at = ?2 WHERE app_id = ?1",
+                params![app_id, now],
+            );
+        }
     }
 }
 

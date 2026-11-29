@@ -325,3 +325,93 @@ export interface DashboardSummary {
   soonestResetAt: string | null;
   platform: string;
 }
+
+export interface AuthorizedBridgeApp {
+  appId: string;
+  name: string;
+  tokenPreview: string;
+  enabled: boolean;
+  allowedSchemes: string[];
+  allowedApps: string[];
+  maxPerMinute: number;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+export interface CreateBridgeAppInput {
+  appId: string;
+  name: string;
+  allowedSchemes: string[];
+  allowedApps: string[];
+  maxPerMinute: number;
+}
+
+export interface IssuedBridgeAppToken {
+  app: AuthorizedBridgeApp;
+  token: string;
+}
+
+export interface PetBroadcastNextAction {
+  kind: "callback_only" | "activate_app" | "open_url" | "open_yuliang" | string;
+  target?: string | null;
+  label?: string | null;
+}
+
+export interface PetBroadcastOption {
+  id: string;
+  label: string;
+  style: "primary" | "danger" | "default" | string;
+  petAction?: string | null;
+  nextAction?: PetBroadcastNextAction | null;
+}
+
+export interface PetBroadcastResult {
+  broadcastId: string;
+  appId: string;
+  outcome: "action_clicked" | "bubble_clicked" | "replied" | "dismissed" | "expired" | string;
+  actionId: string | null;
+  actionLabel: string | null;
+  replyText: string | null;
+  nextActionExecuted: string | null;
+  respondedAt: string;
+  metadata?: unknown;
+}
+
+export interface PetBroadcastMessage {
+  id: string;
+  appId: string;
+  appName: string;
+  title: string;
+  message: string;
+  mood: PetMood;
+  petAction: string;
+  options: PetBroadcastOption[];
+  allowReply: boolean;
+  replyPlaceholder: string | null;
+  onBubbleClick: PetBroadcastNextAction | null;
+  ttlSeconds: number;
+  createdAt: string;
+  expiresAt: string;
+  status: "pending" | "responded" | "expired" | string;
+  result: PetBroadcastResult | null;
+  metadata?: unknown;
+}
+
+export interface RespondBroadcastInput {
+  broadcastId: string;
+  outcome: "action_clicked" | "bubble_clicked" | "replied" | "dismissed" | "expired";
+  actionId?: string | null;
+  replyText?: string | null;
+}
+
+export interface PendingPairingRequest {
+  pairId: string;
+  appId: string;
+  name: string;
+  requestedSchemes: string[];
+  requestedApps: string[];
+  reason: string | null;
+  createdAt: string;
+  status: "pending" | "approved" | "rejected" | "expired" | string;
+}
+

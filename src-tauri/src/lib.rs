@@ -1,5 +1,6 @@
 mod antigravity;
 mod bridge;
+mod broadcast;
 mod live2d;
 mod models;
 mod providers;
@@ -24,6 +25,12 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::bridge::{spawn_embed_bridge, EmbedBridgeHub};
+use crate::broadcast::{
+    execute_safe_next_action, generate_bridge_token, hash_bridge_token, normalize_allowed_apps,
+    normalize_allowed_schemes, preview_bridge_token, sanitize_app_id, sanitize_reply_text,
+    sanitize_single_line, AuthorizedBridgeApp, BroadcastBroker, CreateBridgeAppInput,
+    IssuedBridgeAppToken, PetBroadcastMessage, PetBroadcastResult, RespondBroadcastInput,
+};
 use crate::models::{
     AccountRecord, AppSettings, CreateAccountInput, CustomPetPackManifest, DashboardSummary,
     DiscoveredAccount, GeneratePetPackInput, HealthStatus, Live2DModelInfo, PetStatePayload,
@@ -42,6 +49,8 @@ use crate::storage::{make_fingerprint_with_profile, mask_secret, AppStorage};
 pub struct AppState {
     pub storage: Arc<AppStorage>,
     pub bridge_hub: EmbedBridgeHub,
+    pub broadcast_broker: BroadcastBroker,
+    pub pet_bubble_extra_height: Arc<AtomicUsize>,
     pub tray_carousel_index: Arc<AtomicUsize>,
     pub tray_carousel_paused: Arc<AtomicBool>,
     pub tray_carousel_notify: Arc<Notify>,
@@ -383,17 +392,68 @@ fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
     state.storage.get_settings()
 }
 
+fn base_pet_window_size(settings: &AppSettings) -> (f64, f64) {
+    match (settings.pet_character_visible, settings.pet_carousel_enabled) {
+        (true, true) => (276.0, 264.0),
+        (true, false) => (220.0, 196.0),
+        (false, true) => (276.0, 92.0),
+        (false, false) => (220.0, 196.0),
+    }
+}
+
 fn apply_pet_window_geometry(app: &AppHandle, settings: &AppSettings) {
     if let Some(pet) = app.get_webview_window("pet") {
-        let (w, h) = match (settings.pet_character_visible, settings.pet_carousel_enabled) {
-            (true, true) => (276.0, 264.0),
-            (true, false) => (220.0, 196.0),
-            (false, true) => (276.0, 92.0),
-            (false, false) => (220.0, 196.0),
-        };
-        let _ = pet.set_size(tauri::LogicalSize::new(w, h));
+        let (base_w, base_h) = base_pet_window_size(settings);
+        let extra_h = app
+            .try_state::<AppState>()
+            .map(|s| s.pet_bubble_extra_height.load(Ordering::Relaxed) as f64)
+            .unwrap_or(0.0);
+        let w = if extra_h > 0.0 { base_w.max(296.0) } else { base_w };
+        let _ = pet.set_size(tauri::LogicalSize::new(w, base_h + extra_h));
         let _ = pet.set_visible_on_all_workspaces(true);
     }
+}
+
+#[tauri::command]
+fn set_pet_bubble_expanded(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    expanded: bool,
+    extra_height: Option<u32>,
+) -> Result<(), String> {
+    let settings = state.storage.get_settings().unwrap_or_default();
+    let target_extra = if expanded {
+        extra_height.unwrap_or(188).clamp(100, 320) as usize
+    } else {
+        0usize
+    };
+    let prev_extra = state
+        .pet_bubble_extra_height
+        .swap(target_extra, Ordering::Relaxed);
+    if prev_extra == target_extra {
+        return Ok(());
+    }
+
+    if let Some(pet) = app.get_webview_window("pet") {
+        let (base_w, base_h) = base_pet_window_size(&settings);
+        let scale = pet.scale_factor().unwrap_or(1.0);
+        let delta_logical = (target_extra as f64) - (prev_extra as f64);
+        let delta_physical = (delta_logical * scale).round() as i32;
+
+        if let Ok(pos) = pet.outer_position() {
+            let new_y = (pos.y - delta_physical).max(0);
+            let _ = pet.set_position(tauri::PhysicalPosition::new(pos.x, new_y));
+        }
+
+        let w = if target_extra > 0 {
+            base_w.max(296.0)
+        } else {
+            base_w
+        };
+        let _ = pet.set_size(tauri::LogicalSize::new(w, base_h + (target_extra as f64)));
+        let _ = pet.set_visible_on_all_workspaces(true);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -741,6 +801,171 @@ fn test_pet_alert(app: AppHandle, state: State<'_, AppState>) -> Result<(), Stri
             .show();
     }
     Ok(())
+}
+
+#[tauri::command]
+fn list_bridge_apps(state: State<'_, AppState>) -> Result<Vec<AuthorizedBridgeApp>, String> {
+    state.storage.list_bridge_apps()
+}
+
+#[tauri::command]
+fn create_bridge_app(
+    state: State<'_, AppState>,
+    input: CreateBridgeAppInput,
+) -> Result<IssuedBridgeAppToken, String> {
+    let app_id = sanitize_app_id(&input.app_id).map_err(|e| e.message)?;
+    let name = sanitize_single_line(&input.name, 40);
+    if name.is_empty() {
+        return Err("应用名称不能为空".to_string());
+    }
+    let token = generate_bridge_token();
+    let record = AuthorizedBridgeApp {
+        app_id,
+        name,
+        token_hash: hash_bridge_token(&token),
+        token_preview: preview_bridge_token(&token),
+        enabled: true,
+        allowed_schemes: normalize_allowed_schemes(&input.allowed_schemes),
+        allowed_apps: normalize_allowed_apps(&input.allowed_apps),
+        max_per_minute: input.max_per_minute.clamp(1, 120),
+        created_at: Utc::now().to_rfc3339(),
+        last_used_at: None,
+    };
+    state.storage.upsert_bridge_app(&record)?;
+    Ok(IssuedBridgeAppToken { app: record, token })
+}
+
+#[tauri::command]
+fn toggle_bridge_app(
+    state: State<'_, AppState>,
+    app_id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    state.storage.set_bridge_app_enabled(&app_id, enabled)
+}
+
+#[tauri::command]
+fn delete_bridge_app(state: State<'_, AppState>, app_id: String) -> Result<(), String> {
+    state.storage.delete_bridge_app(&app_id)
+}
+
+#[tauri::command]
+fn list_recent_broadcasts(state: State<'_, AppState>) -> Vec<PetBroadcastMessage> {
+    state.broadcast_broker.list_broadcasts(None)
+}
+
+#[tauri::command]
+async fn respond_pet_broadcast(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: RespondBroadcastInput,
+) -> Result<Option<PetBroadcastMessage>, String> {
+    let Some((msg, _)) = state.broadcast_broker.get_broadcast(&input.broadcast_id) else {
+        return Ok(None);
+    };
+
+    let outcome = match input.outcome.as_str() {
+        "action_clicked" => "action_clicked",
+        "bubble_clicked" => "bubble_clicked",
+        "replied" => "replied",
+        "expired" => "expired",
+        _ => "dismissed",
+    }
+    .to_string();
+
+    let mut action_label: Option<String> = None;
+    let mut next_action_executed: Option<String> = None;
+
+    if outcome == "action_clicked" {
+        if let Some(aid) = input.action_id.as_deref() {
+            if let Some(opt) = msg.options.iter().find(|o| o.id == aid) {
+                action_label = Some(opt.label.clone());
+                if let Some(na) = &opt.next_action {
+                    next_action_executed = Some(execute_safe_next_action(&app, na));
+                }
+            }
+        }
+    } else if outcome == "bubble_clicked" {
+        if let Some(na) = &msg.on_bubble_click {
+            next_action_executed = Some(execute_safe_next_action(&app, na));
+        }
+    }
+
+    let result = PetBroadcastResult {
+        broadcast_id: msg.id.clone(),
+        app_id: msg.app_id.clone(),
+        outcome,
+        action_id: input.action_id,
+        action_label,
+        reply_text: sanitize_reply_text(input.reply_text),
+        next_action_executed,
+        responded_at: Utc::now().to_rfc3339(),
+        metadata: msg.metadata.clone(),
+    };
+
+    let Some((updated, callback_url)) = state
+        .broadcast_broker
+        .resolve_broadcast(&msg.id, result.clone())
+    else {
+        return Ok(None);
+    };
+
+    let _ = app.emit("pet://broadcast-resolved", &updated);
+    state.bridge_hub.publish("broadcast-result", &result);
+
+    if let Some(cb) = callback_url {
+        let payload = result.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = reqwest::Client::new()
+                .post(cb)
+                .timeout(std::time::Duration::from_secs(3))
+                .json(&payload)
+                .send()
+                .await;
+        });
+    }
+
+    Ok(Some(updated))
+}
+
+#[tauri::command]
+fn respond_pairing_request(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pair_id: String,
+    approved: bool,
+) -> Result<Option<AuthorizedBridgeApp>, String> {
+    let Some(pair) = state.broadcast_broker.take_pairing_for_decision(&pair_id) else {
+        return Ok(None);
+    };
+    if !approved {
+        state.broadcast_broker.complete_pairing(&pair_id, false, None);
+        let _ = app.emit("pet://pairing-resolved", serde_json::json!({ "pairId": pair_id, "approved": false }));
+        return Ok(None);
+    }
+
+    let token = generate_bridge_token();
+    let record = AuthorizedBridgeApp {
+        app_id: pair.app_id,
+        name: pair.name,
+        token_hash: hash_bridge_token(&token),
+        token_preview: preview_bridge_token(&token),
+        enabled: true,
+        allowed_schemes: pair.requested_schemes,
+        allowed_apps: pair.requested_apps,
+        max_per_minute: 20,
+        created_at: Utc::now().to_rfc3339(),
+        last_used_at: None,
+    };
+    state.storage.upsert_bridge_app(&record)?;
+    state
+        .broadcast_broker
+        .complete_pairing(&pair_id, true, Some(token));
+    let _ = app.emit(
+        "pet://pairing-resolved",
+        serde_json::json!({ "pairId": pair_id, "approved": true, "app": &record }),
+    );
+    Ok(Some(record))
 }
 
 // ================= Background Refresh & Tray Sync =================
@@ -1434,11 +1659,14 @@ pub fn run() {
             setup_tray(app, &storage)?;
 
             let bridge_hub = EmbedBridgeHub::new();
+            let broadcast_broker = BroadcastBroker::new();
+            let pet_bubble_extra_height = Arc::new(AtomicUsize::new(0));
             if settings.embed_bridge_enabled {
                 spawn_embed_bridge(
                     app.handle().clone(),
                     storage.clone(),
                     bridge_hub.clone(),
+                    broadcast_broker.clone(),
                     settings.embed_bridge_port,
                 );
             }
@@ -1450,6 +1678,8 @@ pub fn run() {
             app.manage(AppState {
                 storage: storage.clone(),
                 bridge_hub,
+                broadcast_broker,
+                pet_bubble_extra_height,
                 tray_carousel_index: tray_carousel_index.clone(),
                 tray_carousel_paused: tray_carousel_paused.clone(),
                 tray_carousel_notify: tray_carousel_notify.clone(),
@@ -1662,6 +1892,14 @@ pub fn run() {
             select_live2d_model,
             delete_live2d_model,
             test_pet_alert,
+            set_pet_bubble_expanded,
+            list_bridge_apps,
+            create_bridge_app,
+            toggle_bridge_app,
+            delete_bridge_app,
+            list_recent_broadcasts,
+            respond_pet_broadcast,
+            respond_pairing_request,
         ])
         .run(tauri::generate_context!())
         .expect("error while running YuLiang");

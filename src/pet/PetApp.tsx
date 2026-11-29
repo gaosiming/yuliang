@@ -2,7 +2,17 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ChevronLeft, ChevronRight, ListFilter, Pause, Play } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  ExternalLink,
+  ListFilter,
+  Pause,
+  Play,
+  Send,
+  ShieldCheck,
+  X,
+} from "lucide-react";
 import * as PIXI from "pixi.js";
 import {
   api,
@@ -14,7 +24,11 @@ import {
 } from "../api";
 import { CompactDualWindowPills } from "../components/QuotaDualWindowPanel";
 import type { PetDebugPreviewPayload } from "../components/PetDebugStudio";
-import { BUILTIN_STARFLEET_ID, resolveBuiltInMascotId } from "../components/petMotion";
+import {
+  BUILTIN_STARFLEET_ID,
+  resolveBuiltInMascotId,
+  type PetActionId,
+} from "../components/petMotion";
 import { StarfleetMascot } from "../components/StarfleetMascot";
 import { YuLiangMascot } from "../components/YuLiangMascot";
 import type {
@@ -22,7 +36,10 @@ import type {
   AppSettings,
   CustomPetPackManifest,
   Live2DModelInfo,
+  PendingPairingRequest,
   PetAlertEvent,
+  PetBroadcastMessage,
+  PetBroadcastOption,
   PetMood,
   PetStatePayload,
   QuotaDisplayMode,
@@ -82,6 +99,10 @@ export const PetApp: React.FC = () => {
   const [accounts, setAccounts] = useState<AccountRecord[]>([]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [activeAlert, setActiveAlert] = useState<PetAlertEvent | null>(null);
+  const [broadcastQueue, setBroadcastQueue] = useState<PetBroadcastMessage[]>([]);
+  const [pairingQueue, setPairingQueue] = useState<PendingPairingRequest[]>([]);
+  const [replyDraft, setReplyDraft] = useState("");
+  const [broadcastPetAction, setBroadcastPetAction] = useState<PetActionId | null>(null);
   const [debugPreview, setDebugPreview] = useState<PetDebugPreviewPayload | null>(null);
   const [tickerHovered, setTickerHovered] = useState(false);
   const [carouselPaused, setCarouselPaused] = useState(false);
@@ -96,7 +117,27 @@ export const PetApp: React.FC = () => {
     expression?: (id?: string | number) => Promise<boolean> | void;
   } | null>(null);
   const alertTimerRef = useRef<number | null>(null);
+  const broadcastActionTimerRef = useRef<number | null>(null);
   const dragOriginRef = useRef<{ x: number; y: number } | null>(null);
+
+  const pulseBroadcastAction = (rawAction: string | null | undefined, ms = 2400) => {
+    const valid: PetActionId[] = [
+      "idle",
+      "wave",
+      "scan",
+      "boost",
+      "charge",
+      "poke",
+      "happy_spin",
+      "shield_alert",
+    ];
+    const picked = valid.includes(rawAction as PetActionId) ? (rawAction as PetActionId) : "wave";
+    if (broadcastActionTimerRef.current) window.clearTimeout(broadcastActionTimerRef.current);
+    setBroadcastPetAction(picked);
+    broadcastActionTimerRef.current = window.setTimeout(() => {
+      setBroadcastPetAction(null);
+    }, ms);
+  };
 
   const loadPetAndModel = async () => {
     if (!isTauriRuntime()) return;
@@ -145,6 +186,20 @@ export const PetApp: React.FC = () => {
         if (alertTimerRef.current) window.clearTimeout(alertTimerRef.current);
         alertTimerRef.current = window.setTimeout(() => setActiveAlert(null), 9000);
       }),
+      listen<PetBroadcastMessage>("pet://broadcast", (e) => {
+        setBroadcastQueue((prev) => [...prev.filter((b) => b.id !== e.payload.id), e.payload]);
+        pulseBroadcastAction(e.payload.petAction, 2600);
+      }),
+      listen<PetBroadcastMessage>("pet://broadcast-resolved", (e) => {
+        setBroadcastQueue((prev) => prev.filter((b) => b.id !== e.payload.id));
+      }),
+      listen<PendingPairingRequest>("pet://pairing-request", (e) => {
+        setPairingQueue((prev) => [...prev.filter((p) => p.pairId !== e.payload.pairId), e.payload]);
+        pulseBroadcastAction("scan", 2600);
+      }),
+      listen<{ pairId: string }>("pet://pairing-resolved", (e) => {
+        setPairingQueue((prev) => prev.filter((p) => p.pairId !== e.payload.pairId));
+      }),
       listen<number>("pet://carousel-step", (e) => {
         const delta = typeof e.payload === "number" ? e.payload : 1;
         setCarouselIndex((prev) => prev + delta);
@@ -180,6 +235,7 @@ export const PetApp: React.FC = () => {
     return () => {
       window.clearInterval(clock);
       if (alertTimerRef.current) window.clearTimeout(alertTimerRef.current);
+      if (broadcastActionTimerRef.current) window.clearTimeout(broadcastActionTimerRef.current);
       unsubs.forEach((p) => p.then((fn) => fn()));
     };
   }, []);
@@ -363,7 +419,109 @@ export const PetApp: React.FC = () => {
     }
   };
 
-  const effectiveMood: PetMood = debugPreview?.mood || activeAlert?.mood || petState.mood;
+  const activePairing = pairingQueue[0] || null;
+  const activeBroadcast = !activePairing ? broadcastQueue[0] || null : null;
+  const hasInteractiveBubble = Boolean(activePairing || activeBroadcast);
+
+  // Dynamically expand pet window upward when an interactive dialogue bubble arrives,
+  // and restore ultra-tight top-flush geometry immediately after dismissal.
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    if (!hasInteractiveBubble) {
+      api.setPetBubbleExpanded(false).catch(() => {});
+      return;
+    }
+    const extra = activePairing
+      ? 196
+      : activeBroadcast?.allowReply
+      ? 226
+      : activeBroadcast && activeBroadcast.options.length > 0
+      ? 192
+      : 158;
+    api.setPetBubbleExpanded(true, extra).catch(() => {});
+  }, [hasInteractiveBubble, activePairing, activeBroadcast]);
+
+  const handleBroadcastOptionClick = async (opt: PetBroadcastOption) => {
+    if (!activeBroadcast) return;
+    const id = activeBroadcast.id;
+    if (opt.petAction) {
+      pulseBroadcastAction(opt.petAction, 1800);
+    }
+    setBroadcastQueue((prev) => prev.filter((b) => b.id !== id));
+    setReplyDraft("");
+    if (isTauriRuntime()) {
+      await api
+        .respondPetBroadcast({
+          broadcastId: id,
+          outcome: "action_clicked",
+          actionId: opt.id,
+        })
+        .catch(() => {});
+    }
+  };
+
+  const handleBubbleBodyClick = async () => {
+    if (!activeBroadcast || !activeBroadcast.onBubbleClick) return;
+    const id = activeBroadcast.id;
+    pulseBroadcastAction("boost", 1400);
+    setBroadcastQueue((prev) => prev.filter((b) => b.id !== id));
+    setReplyDraft("");
+    if (isTauriRuntime()) {
+      await api
+        .respondPetBroadcast({
+          broadcastId: id,
+          outcome: "bubble_clicked",
+        })
+        .catch(() => {});
+    }
+  };
+
+  const handleBroadcastReplySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeBroadcast || !replyDraft.trim()) return;
+    const id = activeBroadcast.id;
+    const text = replyDraft.trim();
+    pulseBroadcastAction("wave", 1500);
+    setBroadcastQueue((prev) => prev.filter((b) => b.id !== id));
+    setReplyDraft("");
+    if (isTauriRuntime()) {
+      await api
+        .respondPetBroadcast({
+          broadcastId: id,
+          outcome: "replied",
+          replyText: text,
+        })
+        .catch(() => {});
+    }
+  };
+
+  const handleDismissBroadcast = async () => {
+    if (!activeBroadcast) return;
+    const id = activeBroadcast.id;
+    setBroadcastQueue((prev) => prev.filter((b) => b.id !== id));
+    setReplyDraft("");
+    if (isTauriRuntime()) {
+      await api
+        .respondPetBroadcast({
+          broadcastId: id,
+          outcome: "dismissed",
+        })
+        .catch(() => {});
+    }
+  };
+
+  const handleRespondPairing = async (approved: boolean) => {
+    if (!activePairing) return;
+    const pairId = activePairing.pairId;
+    pulseBroadcastAction(approved ? "happy_spin" : "shield_alert", 1600);
+    setPairingQueue((prev) => prev.filter((p) => p.pairId !== pairId));
+    if (isTauriRuntime()) {
+      await api.respondPairingRequest(pairId, approved).catch(() => {});
+    }
+  };
+
+  const effectiveMood: PetMood =
+    debugPreview?.mood || activeBroadcast?.mood || activeAlert?.mood || petState.mood;
   const forceBuiltInPreview = Boolean(debugPreview?.mascot);
   const effectiveBuiltInMascot =
     debugPreview?.mascot ||
@@ -372,7 +530,7 @@ export const PetApp: React.FC = () => {
     ? debugPreview.action === "idle" && !debugPreview.lockAction
       ? null
       : debugPreview.action
-    : null;
+    : broadcastPetAction;
   const debugSpeedScale = debugPreview?.speedScale ?? 1;
   const showCarouselArea = carouselEnabled || !characterVisible;
 
@@ -380,9 +538,183 @@ export const PetApp: React.FC = () => {
     <div
       onContextMenu={handleContextMenu}
       className={`w-screen h-screen bg-transparent flex flex-col items-center px-1.5 overflow-hidden relative ${
-        characterVisible ? "justify-start" : "justify-center"
+        hasInteractiveBubble
+          ? "justify-end pb-1"
+          : characterVisible
+          ? "justify-start"
+          : "justify-center"
       }`}
     >
+      {/* Interactive Pairing Approval Bubble (Zero Silent Trust!) */}
+      {activePairing && (
+        <div
+          onMouseEnter={handleMouseEnterInteractive}
+          className="relative z-20 w-[280px] mb-1.5 rounded-2xl bg-gradient-to-b from-[#17223B] to-[#080D1A] border border-amber-400/60 shadow-[0_8px_18px_rgba(0,0,0,0.78),0_0_0_1.5px_rgba(2,6,23,0.96),inset_0_1px_0_rgba(255,255,255,0.18)] p-2.5 text-slate-100 pointer-events-auto animate-bubble-in"
+        >
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/40 text-[10px] font-semibold text-amber-200">
+              <ShieldCheck className="w-3 h-3" /> 新应用接入授权请求
+            </span>
+            <button
+              type="button"
+              onClick={() => handleRespondPairing(false)}
+              className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800"
+              title="拒绝"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="text-xs font-bold text-white">
+            「{activePairing.name}」({activePairing.appId}) 请求通过桌宠向你广播提示
+          </div>
+          {activePairing.reason && (
+            <div className="text-[11px] text-slate-300 mt-0.5 line-clamp-2">
+              {activePairing.reason}
+            </div>
+          )}
+          <div className="text-[10px] text-slate-400 mt-1 space-y-0.5 font-mono">
+            {activePairing.requestedApps.length > 0 && (
+              <div className="truncate">允许唤起应用: {activePairing.requestedApps.join(", ")}</div>
+            )}
+            {activePairing.requestedSchemes.length > 0 && (
+              <div className="truncate">
+                允许跳转协议: {activePairing.requestedSchemes.map((s) => `${s}://`).join(", ")}
+              </div>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 mt-2">
+            <button
+              type="button"
+              onClick={() => handleRespondPairing(true)}
+              className="flex-1 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white transition"
+            >
+              批准并签发 Token
+            </button>
+            <button
+              type="button"
+              onClick={() => handleRespondPairing(false)}
+              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-600/80 text-[11px] text-slate-200 transition"
+            >
+              拒绝
+            </button>
+          </div>
+          <div className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 w-3 h-3 rotate-45 bg-[#080D1A] border-r border-b border-amber-400/60" />
+        </div>
+      )}
+
+      {/* Interactive Service Broadcast Dialogue Bubble (Termexo / External App -> Pet -> User -> Callback + Next Action) */}
+      {activeBroadcast && (
+        <div
+          onMouseEnter={handleMouseEnterInteractive}
+          className="relative z-20 w-[280px] mb-1.5 rounded-2xl bg-gradient-to-b from-[#131E36] to-[#080D1A] border border-cyan-400/55 shadow-[0_8px_18px_rgba(0,0,0,0.78),0_0_0_1.5px_rgba(2,6,23,0.96),inset_0_1px_0_rgba(255,255,255,0.18)] p-2.5 text-slate-100 pointer-events-auto animate-bubble-in"
+        >
+          {/* Verified Origin Header (Tamper-proof server-stamped appName) */}
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-cyan-500/20 border border-cyan-400/40 text-[10px] font-semibold text-cyan-200 shrink-0">
+                <ShieldCheck className="w-3 h-3" />
+                {activeBroadcast.appName}
+              </span>
+              {broadcastQueue.length > 1 && (
+                <span className="text-[9px] font-mono text-slate-400">
+                  +{broadcastQueue.length - 1} 待看
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={handleDismissBroadcast}
+              className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 shrink-0"
+              title="忽略关闭"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* Clickable Dialogue Content (Can trigger safe next-level app activation / deep-link!) */}
+          <div
+            onClick={activeBroadcast.onBubbleClick ? handleBubbleBodyClick : undefined}
+            className={`rounded-xl px-2 py-1.5 transition ${
+              activeBroadcast.onBubbleClick
+                ? "bg-[#0D1A2E] hover:bg-[#132642] border border-cyan-500/25 cursor-pointer"
+                : ""
+            }`}
+            title={
+              activeBroadcast.onBubbleClick
+                ? activeBroadcast.onBubbleClick.label ||
+                  `点击执行：${activeBroadcast.onBubbleClick.kind}`
+                : undefined
+            }
+          >
+            <div className="text-xs font-bold text-white leading-snug">
+              {activeBroadcast.title}
+            </div>
+            <div className="text-[11px] text-slate-200 leading-relaxed mt-0.5 whitespace-pre-wrap break-words max-h-[62px] overflow-y-auto">
+              {activeBroadcast.message}
+            </div>
+            {activeBroadcast.onBubbleClick && (
+              <div className="mt-1 inline-flex items-center gap-1 text-[10px] text-cyan-300 font-medium">
+                <ExternalLink className="w-2.5 h-2.5" />
+                <span>
+                  {activeBroadcast.onBubbleClick.label ||
+                    (activeBroadcast.onBubbleClick.kind === "activate_app"
+                      ? `点击唤起 ${activeBroadcast.onBubbleClick.target || activeBroadcast.appName}`
+                      : activeBroadcast.onBubbleClick.kind === "open_url"
+                      ? "点击跳转处理"
+                      : "点击确认")}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Interactive Action Buttons */}
+          {activeBroadcast.options.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 mt-2">
+              {activeBroadcast.options.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => handleBroadcastOptionClick(opt)}
+                  className={`flex-1 min-w-[72px] px-2 py-1 rounded-lg text-[11px] font-semibold transition truncate ${
+                    opt.style === "primary"
+                      ? "bg-cyan-600 hover:bg-cyan-500 text-white"
+                      : opt.style === "danger"
+                      ? "bg-rose-600/90 hover:bg-rose-500 text-white"
+                      : "bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Optional Quick-Reply Input */}
+          {activeBroadcast.allowReply && (
+            <form onSubmit={handleBroadcastReplySubmit} className="flex items-center gap-1.5 mt-2">
+              <input
+                type="text"
+                value={replyDraft}
+                onChange={(e) => setReplyDraft(e.target.value)}
+                placeholder={activeBroadcast.replyPlaceholder || "直接回复给发起应用..."}
+                className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-[#090F1E] border border-slate-700 focus:border-cyan-400 outline-none text-[11px] text-white placeholder:text-slate-500"
+              />
+              <button
+                type="submit"
+                disabled={!replyDraft.trim()}
+                className="p-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-white shrink-0"
+                title="发送回复"
+              >
+                <Send className="w-3 h-3" />
+              </button>
+            </form>
+          )}
+
+          {/* Speech Bubble Pointer Tail */}
+          <div className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 w-3 h-3 rotate-45 bg-[#080D1A] border-r border-b border-cyan-400/55" />
+        </div>
+      )}
+
       {/* Interactive Live2D / Custom Asset Pack / Mascot Body (hideable for ticker-only mode) */}
       {characterVisible && (
         <div
@@ -418,7 +750,7 @@ export const PetApp: React.FC = () => {
                 mood={effectiveMood}
                 sizeClass="w-[196px] h-[184px]"
                 interactive
-                autoIdleActions={!debugPreview?.lockAction}
+                autoIdleActions={!debugPreview?.lockAction && !hasInteractiveBubble}
                 action={debugAction}
                 speedScale={debugSpeedScale}
               />
@@ -427,7 +759,7 @@ export const PetApp: React.FC = () => {
                 mood={effectiveMood}
                 sizeClass="w-[196px] h-[184px]"
                 interactive
-                autoIdleActions={!debugPreview?.lockAction}
+                autoIdleActions={!debugPreview?.lockAction && !hasInteractiveBubble}
                 action={debugAction}
                 speedScale={debugSpeedScale}
               />
