@@ -642,15 +642,71 @@ fn select_carousel_accounts(
     enabled
 }
 
-fn truncate_display_chars(s: &str, max_chars: usize) -> String {
+fn char_display_width(c: char) -> usize {
+    if c.is_ascii() {
+        1
+    } else {
+        2
+    }
+}
+
+fn truncate_display_width(s: &str, max_width: usize) -> String {
     let trimmed = s.trim();
-    let count = trimmed.chars().count();
-    if count <= max_chars {
+    let total_width: usize = trimmed.chars().map(char_display_width).sum();
+    if total_width <= max_width {
         return trimmed.to_string();
     }
-    let keep = max_chars.saturating_sub(1);
-    let prefix: String = trimmed.chars().take(keep).collect();
-    format!("{prefix}…")
+    let budget = max_width.saturating_sub(1);
+    let mut width = 0usize;
+    let mut out = String::new();
+    for c in trimmed.chars() {
+        let w = char_display_width(c);
+        if width + w > budget {
+            break;
+        }
+        width += w;
+        out.push(c);
+    }
+    out.push('…');
+    out
+}
+
+/// Produces a compact, notch-safe label for the macOS top Menu Bar (<= 8 visual units)
+/// so `NSStatusItem` never overflows past the camera notch and gets hidden by macOS.
+fn compact_tray_label(acc: &AccountRecord) -> String {
+    let raw = acc.label.trim();
+    let lower = raw.to_lowercase();
+    let alias = if lower.starts_with("antigravity") {
+        Some("AGY")
+    } else if lower.starts_with("claude code") {
+        Some("Claude")
+    } else if lower.starts_with("openai codex") || lower.starts_with("codex") {
+        Some("Codex")
+    } else if lower.starts_with("github copilot") {
+        Some("Copilot")
+    } else if lower.starts_with("gemini cli") {
+        Some("Gemini")
+    } else if lower.starts_with("openrouter") {
+        Some("OR")
+    } else {
+        None
+    };
+
+    if let Some(short) = alias {
+        // Preserve trailing clone index if present (e.g. "分身 2" -> "AGY#2")
+        if let Some(digits) = raw
+            .rsplit(|c: char| !c.is_ascii_digit())
+            .next()
+            .filter(|d| !d.is_empty() && d.len() <= 2)
+        {
+            if raw.contains("分身") || raw.contains('#') {
+                return format!("{short}#{digits}");
+            }
+        }
+        return short.to_string();
+    }
+
+    truncate_display_width(raw, 8)
 }
 
 fn format_compact_number(val: f64) -> String {
@@ -736,7 +792,9 @@ fn format_compact_quota_value(acc: &AccountRecord, display_mode: &str) -> String
     }
 }
 
-fn format_window_compact_val(w: &crate::models::QuotaWindow, display_mode: &str) -> String {
+/// Bare compact value for a single window (without repeating "用"/"已用" prefix),
+/// keeping the macOS menu bar title ultra-short and readable.
+fn format_window_bare_val(w: &crate::models::QuotaWindow, display_mode: &str) -> (String, bool) {
     let used_mode = display_mode == "used";
     let sym = match w.unit.as_str() {
         "CNY" => "¥",
@@ -744,37 +802,50 @@ fn format_window_compact_val(w: &crate::models::QuotaWindow, display_mode: &str)
         "EUR" => "€",
         _ => "",
     };
+    let suffix = if w.unit == "%" { "%" } else { "" };
+
     if used_mode {
         if let Some(pct) = w.remaining_pct {
             let used_pct = (100.0 - pct).clamp(0.0, 100.0);
-            return format!("用{:.0}%", used_pct);
+            return (format!("{:.0}%", used_pct), true);
         }
         let effective_used = w.used.or_else(|| match (w.total, w.remaining) {
             (Some(t), Some(r)) if t >= r => Some((t - r).max(0.0)),
             _ => None,
         });
         if let Some(used) = effective_used {
-            let suffix = if w.unit == "%" { "%" } else { "" };
-            return format!("用{sym}{}{suffix}", format_compact_number(used));
+            return (format!("{sym}{}{suffix}", format_compact_number(used)), true);
         }
         if let Some(rem) = w.remaining {
-            let suffix = if w.unit == "%" { "%" } else { "" };
-            return format!("剩{sym}{}{suffix}", format_compact_number(rem));
+            return (format!("{sym}{}{suffix}", format_compact_number(rem)), false);
         }
-        return "--".to_string();
+        return ("--".to_string(), true);
     }
 
     if let Some(pct) = w.remaining_pct {
-        return format!("{:.0}%", pct);
+        return (format!("{:.0}%", pct), false);
     }
     if let Some(rem) = w.remaining {
-        let suffix = if w.unit == "%" { "%" } else { "" };
-        return format!("{sym}{}{suffix}", format_compact_number(rem));
+        return (format!("{sym}{}{suffix}", format_compact_number(rem)), false);
     }
     if let Some(used) = w.used {
-        return format!("已用{sym}{}", format_compact_number(used));
+        return (format!("{sym}{}{suffix}", format_compact_number(used)), true);
     }
-    "--".to_string()
+    ("--".to_string(), false)
+}
+
+fn format_window_compact_val(w: &crate::models::QuotaWindow, display_mode: &str) -> String {
+    let (val, is_used_val) = format_window_bare_val(w, display_mode);
+    if val == "--" {
+        return val;
+    }
+    if is_used_val {
+        format!("用{val}")
+    } else if display_mode == "used" {
+        format!("剩{val}")
+    } else {
+        val
+    }
 }
 
 fn format_short_reset_countdown(iso: &str) -> Option<String> {
@@ -806,24 +877,28 @@ fn format_tray_account_title(acc: &AccountRecord, paused: bool, display_mode: &s
             HealthStatus::OfflineCached | HealthStatus::Unknown => "⚪",
         }
     };
-    let short_label = truncate_display_chars(&acc.label, 12);
+    let short_label = compact_tray_label(acc);
 
     let w5 = acc.quota_windows.iter().find(|w| w.kind == "5h");
     let w1 = acc.quota_windows.iter().find(|w| w.kind == "1w");
     match (w5, w1) {
-        (Some(a), Some(b)) => format!(
-            "{indicator} {short_label} 5h:{} 1w:{}",
-            format_window_compact_val(a, display_mode),
-            format_window_compact_val(b, display_mode)
-        ),
-        (Some(a), None) => format!(
-            "{indicator} {short_label} 5h:{}",
-            format_window_compact_val(a, display_mode)
-        ),
-        (None, Some(b)) => format!(
-            "{indicator} {short_label} 1w:{}",
-            format_window_compact_val(b, display_mode)
-        ),
+        (Some(a), Some(b)) => {
+            let (va, ua) = format_window_bare_val(a, display_mode);
+            let (vb, ub) = format_window_bare_val(b, display_mode);
+            if ua || ub {
+                format!("{indicator} {short_label} 用{va}/{vb}")
+            } else {
+                format!("{indicator} {short_label} {va}/{vb}")
+            }
+        }
+        (Some(a), None) => {
+            let val = format_window_compact_val(a, display_mode);
+            format!("{indicator} {short_label} {val}")
+        }
+        (None, Some(b)) => {
+            let val = format_window_compact_val(b, display_mode);
+            format!("{indicator} {short_label} {val}")
+        }
         (None, None) => {
             let val = format_compact_quota_value(acc, display_mode);
             format!("{indicator} {short_label} {val}")
@@ -895,7 +970,11 @@ fn render_tray_carousel_now(
         return;
     }
 
-    let list = select_carousel_accounts(&accounts, &settings);
+    let mut list = select_carousel_accounts(&accounts, &settings);
+    // If custom list became stale/empty after re-scanning accounts, gracefully show enabled accounts
+    if list.is_empty() {
+        list = accounts.iter().filter(|a| a.enabled).cloned().collect();
+    }
     if list.is_empty() {
         let fallback_title = if settings.offline_mode {
             "⚪ 余粮离线"
@@ -978,6 +1057,13 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
+    let toggle_tray_carousel_item = MenuItem::with_id(
+        app,
+        "toggle_tray_carousel_enabled",
+        "开启 / 关闭顶部栏预览轮播",
+        true,
+        None::<&str>,
+    )?;
     let config_carousel_item =
         MenuItem::with_id(app, "open_carousel_settings", "配置轮播列表...", true, None::<&str>)?;
     let toggle_display_mode_item = MenuItem::with_id(
@@ -1001,6 +1087,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             &sep_carousel,
             &next_carousel_item,
             &pause_carousel_item,
+            &toggle_tray_carousel_item,
             &toggle_display_mode_item,
             &config_carousel_item,
             &sep_actions,
@@ -1013,6 +1100,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
 
     let mut builder = TrayIconBuilder::with_id("main-tray")
         .menu(&menu)
+        .title("余粮")
         .tooltip("余粮 (YuLiang) — 全平台大模型账号与额度管家")
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -1040,6 +1128,17 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                     let idx = state.tray_carousel_index.load(Ordering::Relaxed);
                     render_tray_carousel_now(app, &state.storage, idx, now_paused);
                     state.tray_carousel_notify.notify_one();
+                }
+            }
+            "toggle_tray_carousel_enabled" => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    if let Ok(mut s) = state.storage.get_settings() {
+                        s.tray_carousel_enabled = !s.tray_carousel_enabled;
+                        let _ = state.storage.save_settings(&s);
+                        let _ = app.emit("settings://updated", &s);
+                        state.bridge_hub.publish("settings-updated", &s);
+                        broadcast_state_updates(app, &state.storage, &[]);
+                    }
                 }
             }
             "toggle_quota_display_mode" => {
@@ -1102,7 +1201,9 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             }
         });
 
-    if let Some(icon) = app.default_window_icon() {
+    if let Ok(small_icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png")) {
+        builder = builder.icon(small_icon);
+    } else if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }
 
@@ -1366,7 +1467,7 @@ mod tray_carousel_tests {
     fn tray_title_formats_compact_quota_and_truncates_cjk() {
         let mut agy = sample_account(
             "a",
-            "Antigravity",
+            "Antigravity (agy) 本地账号",
             QuotaMode::Percentage,
             "%",
             Some(85.4),
@@ -1375,18 +1476,18 @@ mod tray_carousel_tests {
         );
         assert_eq!(
             format_tray_account_title(&agy, false, "remaining"),
-            "🟢 Antigravity 85%"
+            "🟢 AGY 85%"
         );
         assert_eq!(
             format_tray_account_title(&agy, true, "remaining"),
-            "⏸ Antigravity 85%"
+            "⏸ AGY 85%"
         );
         assert_eq!(
             format_tray_account_title(&agy, false, "used"),
-            "🟢 Antigravity 用15%"
+            "🟢 AGY 用15%"
         );
 
-        // When both 5h and 1w windows exist, menu bar shows both concisely
+        // When both 5h and 1w windows exist, menu bar stays ultra-compact (notch-safe)
         agy.quota_windows = vec![
             crate::models::QuotaWindow {
                 window_id: "5h".to_string(),
@@ -1415,11 +1516,19 @@ mod tray_carousel_tests {
         ];
         assert_eq!(
             format_tray_account_title(&agy, false, "remaining"),
-            "🟢 Antigravity 5h:85% 1w:62%"
+            "🟢 AGY 85%/62%"
         );
         assert_eq!(
             format_tray_account_title(&agy, false, "used"),
-            "🟢 Antigravity 5h:用15% 1w:用38%"
+            "🟢 AGY 用15%/38%"
+        );
+
+        // Multi-account clone suffix is preserved cleanly
+        let mut agy_clone = agy.clone();
+        agy_clone.label = "Antigravity 分身 2".to_string();
+        assert_eq!(
+            format_tray_account_title(&agy_clone, false, "remaining"),
+            "🟢 AGY#2 85%/62%"
         );
 
         let mut ds = sample_account(
@@ -1434,11 +1543,11 @@ mod tray_carousel_tests {
         ds.used = Some(17.2);
         assert_eq!(
             format_tray_account_title(&ds, false, "remaining"),
-            "🟡 深度求索主号测试超级长… ¥42.8"
+            "🟡 深度求… ¥42.8"
         );
         assert_eq!(
             format_tray_account_title(&ds, false, "used"),
-            "🟡 深度求索主号测试超级长… 用¥17.2"
+            "🟡 深度求… 用¥17.2"
         );
 
         let local = sample_account(

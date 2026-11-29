@@ -907,23 +907,38 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
                                   previewAcc.health === "auth_error"
                                 ? "🔴"
                                 : "⚪";
-                            const name =
-                              previewAcc.label.length > 12
-                                ? `${previewAcc.label.slice(0, 11)}…`
-                                : previewAcc.label;
+                            const lower = previewAcc.label.trim().toLowerCase();
+                            const name = lower.startsWith("antigravity")
+                              ? "AGY"
+                              : lower.startsWith("claude code")
+                              ? "Claude"
+                              : lower.startsWith("openai codex") || lower.startsWith("codex")
+                              ? "Codex"
+                              : lower.startsWith("github copilot")
+                              ? "Copilot"
+                              : lower.startsWith("gemini cli")
+                              ? "Gemini"
+                              : lower.startsWith("openrouter")
+                              ? "OR"
+                              : previewAcc.label.length > 6
+                              ? `${previewAcc.label.slice(0, 5)}…`
+                              : previewAcc.label;
                             const w5 = previewAcc.quotaWindows?.find((w) => w.kind === "5h");
                             const w1 = previewAcc.quotaWindows?.find((w) => w.kind === "1w");
-                            const fmtWin = (w: NonNullable<typeof w5>) => {
-                              const raw = formatWindowValue(w, mode);
-                              return mode === "used" && raw !== "--" && !raw.startsWith("剩")
-                                ? `用${raw}`
-                                : raw;
-                            };
+                            const fmtBare = (w: NonNullable<typeof w5>) =>
+                              formatWindowValue(w, mode).replace(/^已用\s*/, "");
                             if (w5 && w1) {
-                              return `${dot} ${name} 5h:${fmtWin(w5)} 1w:${fmtWin(w1)}`;
+                              const prefix = mode === "used" ? "用" : "";
+                              return `${dot} ${name} ${prefix}${fmtBare(w5)}/${fmtBare(w1)}`;
                             }
-                            if (w5) return `${dot} ${name} 5h:${fmtWin(w5)}`;
-                            if (w1) return `${dot} ${name} 1w:${fmtWin(w1)}`;
+                            if (w5) {
+                              const v = fmtBare(w5);
+                              return `${dot} ${name} ${mode === "used" && v !== "--" ? `用${v}` : v}`;
+                            }
+                            if (w1) {
+                              const v = fmtBare(w1);
+                              return `${dot} ${name} ${mode === "used" && v !== "--" ? `用${v}` : v}`;
+                            }
                             return `${dot} ${name} ${formatAccountQuotaBadge(previewAcc)}`;
                           })()}
                     </span>
