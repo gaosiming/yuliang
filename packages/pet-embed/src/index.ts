@@ -17,6 +17,19 @@ export interface EmbeddedPetState {
   offlineMode?: boolean;
 }
 
+export interface EmbeddedQuotaWindow {
+  windowId: string;
+  label: string;
+  kind: "5h" | "1w" | "other" | string;
+  remainingPct?: number | null;
+  remaining?: number | null;
+  total?: number | null;
+  used?: number | null;
+  unit?: string;
+  resetAt?: string | null;
+  detail?: string | null;
+}
+
 export interface EmbeddedAccountItem {
   id: string;
   label: string;
@@ -25,8 +38,36 @@ export interface EmbeddedAccountItem {
   total?: number | null;
   currency?: string;
   remainingPct?: number | null;
+  quotaWindows?: EmbeddedQuotaWindow[];
   nextResetAt?: string | null;
   health: string;
+}
+
+/**
+ * Decoupled Open Local Quota Bridge v1 schema (consumed percent + epoch ms resetsAt),
+ * directly compatible with Termexo's ProviderQuota / QuotaEntry.
+ */
+export interface ExternalQuotaEntry {
+  label: string;
+  unit: "currency" | "tokens" | "requests" | "percent";
+  currency?: string;
+  total?: number;
+  used?: number;
+  remaining?: number;
+  /** Consumed share (0–100). */
+  percent?: number;
+  /** Unix epoch milliseconds. */
+  resetsAt?: number;
+}
+
+export interface ExternalProviderQuota {
+  profileId: string;
+  profileName: string;
+  provider: string;
+  official: boolean;
+  entries: ExternalQuotaEntry[];
+  checkedAt: number;
+  diagnostic?: string;
 }
 
 export interface EmbeddedPetAlert {
@@ -714,12 +755,29 @@ export class YuLiangPetElement extends HTMLElement {
           ? "warn"
           : "";
 
+      const w5 = acc.quotaWindows?.find((w) => w.kind === "5h" || w.windowId === "5h");
+      const w1 = acc.quotaWindows?.find((w) => w.kind === "1w" || w.windowId === "1w");
+      const fmtWindow = (kind: string, w?: EmbeddedQuotaWindow) => {
+        if (!w) {
+          return `<span style="flex:1;padding:2px 5px;border-radius:5px;border:1px dashed rgba(100,116,139,.4);color:#64748b;font-size:9px;font-family:ui-monospace,monospace;">${kind} 无限</span>`;
+        }
+        const v = w.remainingPct != null ? `${Math.round(w.remainingPct)}%` : w.remaining != null ? `${w.remaining}` : "--";
+        const color = kind === "5h" ? "#67e8f9" : "#a5b4fc";
+        const bg = kind === "5h" ? "rgba(14,165,233,.12)" : "rgba(99,102,241,.14)";
+        const border = kind === "5h" ? "rgba(56,189,248,.3)" : "rgba(129,140,248,.32)";
+        return `<span style="flex:1;padding:2px 5px;border-radius:5px;border:1px solid ${border};background:${bg};color:${color};font-size:9px;font-family:ui-monospace,monospace;">${kind} <strong>${escapeHtml(v)}</strong></span>`;
+      };
+      const dualHtml =
+        w5 || w1
+          ? `<div style="display:flex;gap:4px;margin-top:4px;">${fmtWindow("5h", w5)}${fmtWindow("1w", w1)}</div>`
+          : `<div class="bar"><div class="bar-fill ${barCls}" style="width:${Math.max(3, Math.min(100, pct))}%"></div></div>`;
+
       row.innerHTML = `
         <div class="acc-top">
           <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(acc.label)}</span>
           <span class="acc-val">${escapeHtml(valText)}</span>
         </div>
-        <div class="bar"><div class="bar-fill ${barCls}" style="width:${Math.max(3, Math.min(100, pct))}%"></div></div>
+        ${dualHtml}
       `;
       row.addEventListener("click", () => {
         this.dispatchEvent(
@@ -741,6 +799,125 @@ function escapeHtml(str: string): string {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+/**
+ * Converts Open Local Quota Bridge / Termexo `ProviderQuota[]` (consumed %) into
+ * `<yuliang-pet>` `EmbeddedAccountItem[]` (remaining %) for zero-daemon manual mode.
+ */
+export function fromProviderQuotas(quotas: readonly ExternalProviderQuota[]): EmbeddedAccountItem[] {
+  return quotas.map((q) => {
+    const windows: EmbeddedQuotaWindow[] = [];
+    let minRemainingPct: number | null = null;
+    for (const entry of q.entries) {
+      const remPct =
+        entry.percent != null ? Math.max(0, Math.min(100, Number((100 - entry.percent).toFixed(1)))) : null;
+      if (remPct != null && (minRemainingPct === null || remPct < minRemainingPct)) {
+        minRemainingPct = remPct;
+      }
+      const lower = entry.label.toLowerCase();
+      const kind =
+        lower.includes("5h") || lower.includes("five") || lower.includes("session")
+          ? "5h"
+          : lower.includes("1w") || lower.includes("week") || lower.includes("7d") || lower.includes("周")
+          ? "1w"
+          : "other";
+      windows.push({
+        windowId: kind === "other" ? entry.label : kind,
+        label: entry.label,
+        kind,
+        remainingPct: remPct,
+        remaining: entry.remaining ?? remPct,
+        total: entry.total ?? (remPct != null ? 100 : null),
+        used: entry.used ?? null,
+        unit: entry.currency || (entry.unit === "percent" ? "%" : entry.unit),
+        resetAt: entry.resetsAt ? new Date(entry.resetsAt).toISOString() : null,
+      });
+    }
+    const primary = q.entries[0];
+    const health = q.diagnostic
+      ? "auth_error"
+      : minRemainingPct !== null && minRemainingPct <= 10
+      ? "critical"
+      : minRemainingPct !== null && minRemainingPct <= 20
+      ? "warning"
+      : "healthy";
+
+    return {
+      id: q.profileId,
+      label: q.profileName,
+      providerName: q.provider,
+      remaining: primary?.remaining ?? minRemainingPct,
+      total: primary?.total ?? null,
+      currency: primary?.currency || "%",
+      remainingPct: minRemainingPct,
+      quotaWindows: windows,
+      nextResetAt: primary?.resetsAt ? new Date(primary.resetsAt).toISOString() : null,
+      health,
+    };
+  });
+}
+
+/**
+ * Converts YuLiang `EmbeddedAccountItem[]` (remaining %) into Open Local Quota Bridge /
+ * Termexo `ExternalProviderQuota[]` (consumed % + Unix ms resetsAt).
+ */
+export function toProviderQuotas(accounts: readonly EmbeddedAccountItem[]): ExternalProviderQuota[] {
+  const now = Date.now();
+  return accounts.map((acc) => {
+    const entries: ExternalQuotaEntry[] = [];
+    if (acc.quotaWindows && acc.quotaWindows.length > 0) {
+      for (const w of acc.quotaWindows) {
+        const unit =
+          w.unit === "USD" || w.unit === "CNY" || w.unit === "EUR"
+            ? "currency"
+            : w.unit === "tokens"
+            ? "tokens"
+            : w.unit === "requests"
+            ? "requests"
+            : "percent";
+        entries.push({
+          label: w.detail ? `${w.label} (${w.detail})` : w.label,
+          unit,
+          currency: unit === "currency" ? w.unit : undefined,
+          total: w.total ?? undefined,
+          used: w.used ?? undefined,
+          remaining: w.remaining ?? w.remainingPct ?? undefined,
+          percent:
+            w.remainingPct != null
+              ? Math.max(0, Math.min(100, Number((100 - w.remainingPct).toFixed(1))))
+              : undefined,
+          resetsAt: w.resetAt ? Date.parse(w.resetAt) || undefined : undefined,
+        });
+      }
+    } else if (acc.remaining != null || acc.remainingPct != null) {
+      const unit =
+        acc.currency === "USD" || acc.currency === "CNY" || acc.currency === "EUR"
+          ? "currency"
+          : "percent";
+      entries.push({
+        label: unit === "currency" ? "账户余额" : "可用额度",
+        unit,
+        currency: unit === "currency" ? acc.currency : undefined,
+        total: acc.total ?? undefined,
+        remaining: acc.remaining ?? acc.remainingPct ?? undefined,
+        percent:
+          acc.remainingPct != null
+            ? Math.max(0, Math.min(100, Number((100 - acc.remainingPct).toFixed(1))))
+            : undefined,
+        resetsAt: acc.nextResetAt ? Date.parse(acc.nextResetAt) || undefined : undefined,
+      });
+    }
+
+    return {
+      profileId: acc.id.startsWith("yuliang:") ? acc.id : `yuliang:${acc.id}`,
+      profileName: acc.label,
+      provider: acc.providerName,
+      official: true,
+      entries,
+      checkedAt: now,
+    };
+  });
 }
 
 export function registerYuLiangPet(tagName = "yuliang-pet"): void {

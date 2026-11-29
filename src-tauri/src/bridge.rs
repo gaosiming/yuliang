@@ -1,11 +1,17 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use serde::Serialize;
-use tauri::AppHandle;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
+use uuid::Uuid;
 
+use crate::models::{
+    AccountRecord, AppSettings, PetAlertEvent, PetMood, QuotaMode, SyncMode,
+};
 use crate::scheduler::{build_dashboard_summary, compute_pet_state};
 use crate::storage::AppStorage;
 
@@ -14,6 +20,56 @@ use crate::storage::AppStorage;
 pub struct BridgeSseMessage {
     pub event: String,
     pub data_json: String,
+}
+
+/// Decoupled open-protocol quota entry compatible with external workbench hosts
+/// such as Termexo (`ProviderQuota` / `QuotaEntry`).
+///
+/// Note: `percent` represents the **consumed** share (0–100) and `resets_at` is
+/// Unix epoch milliseconds (`i64`) so hosts do not need vendor-specific adapters.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalQuotaEntry {
+    pub label: String,
+    pub unit: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub used: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalProviderQuota {
+    pub profile_id: String,
+    pub profile_name: String,
+    pub provider: String,
+    pub official: bool,
+    pub entries: Vec<ExternalQuotaEntry>,
+    pub checked_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExternalEventInput {
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    event_type: Option<String>,
+    title: String,
+    message: String,
+    #[serde(default)]
+    mood: Option<String>,
 }
 
 #[derive(Clone)]
@@ -41,9 +97,153 @@ impl EmbedBridgeHub {
     }
 }
 
+fn iso_to_epoch_ms(iso: &str) -> Option<i64> {
+    DateTime::parse_from_rfc3339(iso.trim())
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc).timestamp_millis())
+}
+
+/// Converts a YuLiang `AccountRecord` (which tracks remaining %) into the decoupled
+/// Open Local Quota Bridge `ExternalProviderQuota` format (consumed % + Unix ms timestamps).
+pub fn account_to_external_quota(acc: &AccountRecord, fallback_now_ms: i64) -> ExternalProviderQuota {
+    let checked_at = acc
+        .last_synced_at
+        .as_deref()
+        .and_then(iso_to_epoch_ms)
+        .unwrap_or(fallback_now_ms);
+
+    let mut entries: Vec<ExternalQuotaEntry> = Vec::new();
+
+    if !acc.quota_windows.is_empty() {
+        for w in &acc.quota_windows {
+            let unit = match w.unit.as_str() {
+                "%" => "percent",
+                "USD" | "CNY" | "EUR" => "currency",
+                "tokens" => "tokens",
+                "requests" => "requests",
+                _ => {
+                    if w.remaining_pct.is_some() {
+                        "percent"
+                    } else {
+                        "currency"
+                    }
+                }
+            }
+            .to_string();
+
+            let currency = if unit == "currency" {
+                Some(w.unit.clone())
+            } else {
+                None
+            };
+
+            let consumed_pct = w
+                .remaining_pct
+                .map(|rem| ((100.0 - rem).clamp(0.0, 100.0) * 10.0).round() / 10.0);
+
+            let label = match w.detail.as_deref().filter(|d| !d.trim().is_empty()) {
+                Some(detail) => format!("{} ({})", w.label, detail),
+                None => w.label.clone(),
+            };
+
+            entries.push(ExternalQuotaEntry {
+                label,
+                unit,
+                currency,
+                total: w.total,
+                used: w.used,
+                remaining: w.remaining.or(w.remaining_pct),
+                percent: consumed_pct,
+                resets_at: w.reset_at.as_deref().and_then(iso_to_epoch_ms),
+            });
+        }
+    } else if acc.remaining.is_some() || acc.remaining_pct.is_some() || acc.used.is_some() {
+        let unit = match acc.quota_mode {
+            QuotaMode::Currency => "currency",
+            QuotaMode::Percentage => "percent",
+            QuotaMode::Tokens => "tokens",
+            QuotaMode::Requests | QuotaMode::UnlimitedLocal => "requests",
+        }
+        .to_string();
+
+        let currency = if unit == "currency" {
+            Some(acc.currency.clone())
+        } else {
+            None
+        };
+
+        let consumed_pct = acc
+            .remaining_pct
+            .map(|rem| ((100.0 - rem).clamp(0.0, 100.0) * 10.0).round() / 10.0);
+
+        let label = match acc.quota_mode {
+            QuotaMode::UnlimitedLocal => "本地模型数".to_string(),
+            QuotaMode::Currency => "账户余额".to_string(),
+            QuotaMode::Percentage => "可用额度".to_string(),
+            QuotaMode::Tokens => "Token 额度".to_string(),
+            QuotaMode::Requests => "请求额度".to_string(),
+        };
+
+        entries.push(ExternalQuotaEntry {
+            label,
+            unit,
+            currency,
+            total: acc.total,
+            used: acc.used,
+            remaining: acc.remaining,
+            percent: consumed_pct,
+            resets_at: acc.next_reset_at.as_deref().and_then(iso_to_epoch_ms),
+        });
+    }
+
+    let diagnostic = if entries.is_empty() {
+        acc.last_error
+            .clone()
+            .or_else(|| Some("暂未读取到余量，请在余粮中点击刷新".to_string()))
+    } else {
+        None
+    };
+
+    ExternalProviderQuota {
+        profile_id: format!("yuliang:{}", acc.id),
+        profile_name: acc.label.clone(),
+        provider: acc.provider_name.clone(),
+        official: acc.sync_mode == SyncMode::LiveApi,
+        entries,
+        checked_at,
+        diagnostic,
+    }
+}
+
+pub fn build_external_provider_quotas(accounts: &[AccountRecord]) -> Vec<ExternalProviderQuota> {
+    let now_ms = Utc::now().timestamp_millis();
+    accounts
+        .iter()
+        .filter(|a| a.enabled)
+        .map(|a| account_to_external_quota(a, now_ms))
+        .collect()
+}
+
+fn select_bridge_carousel_accounts(
+    accounts: &[AccountRecord],
+    settings: &AppSettings,
+) -> Vec<AccountRecord> {
+    let enabled: Vec<AccountRecord> = accounts.iter().filter(|a| a.enabled).cloned().collect();
+    if settings.pet_carousel_mode == "custom" {
+        let by_id: HashMap<&str, &AccountRecord> =
+            enabled.iter().map(|a| (a.id.as_str(), a)).collect();
+        return settings
+            .pet_carousel_account_ids
+            .iter()
+            .filter_map(|id| by_id.get(id.as_str()).copied().cloned())
+            .collect();
+    }
+    enabled
+}
+
 /// Spawns a strictly loopback-only (`127.0.0.1`) HTTP + SSE Embed Bridge so external
 /// open-source desktop/web apps (e.g. gemron/Termexo, Electron, Tauri, Angular, React, Vue)
-/// can embed YuLiang's desktop pet and receive live masked quota & reset reminders.
+/// can integrate with YuLiang without tight coupling or secret exposure.
 pub fn spawn_embed_bridge(
     app: AppHandle,
     storage: Arc<AppStorage>,
@@ -76,13 +276,14 @@ async fn handle_connection(
     storage: Arc<AppStorage>,
     hub: EmbedBridgeHub,
 ) -> std::io::Result<()> {
-    let mut buf = [0u8; 4096];
+    let mut buf = [0u8; 8192];
     let n = stream.read(&mut buf).await?;
     if n == 0 {
         return Ok(());
     }
     let req = String::from_utf8_lossy(&buf[..n]);
-    let mut lines = req.lines();
+    let (head, body_raw) = req.split_once("\r\n\r\n").unwrap_or((&req, ""));
+    let mut lines = head.lines();
     let request_line = lines.next().unwrap_or("");
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("GET");
@@ -114,8 +315,10 @@ async fn handle_connection(
         ("GET", "/api/v1/health") => {
             let body = serde_json::json!({
                 "service": "yuliang-embed-bridge",
+                "protocolVersion": 1,
                 "version": env!("CARGO_PKG_VERSION"),
-                "loopbackOnly": true
+                "loopbackOnly": true,
+                "capabilities": ["provider-quotas", "carousel", "sse", "pet-embed", "external-events"]
             })
             .to_string();
             write_json(&mut stream, 200, &cors_origin, &body).await?;
@@ -140,8 +343,32 @@ async fn handle_connection(
             let body = serde_json::to_string(&accounts).unwrap_or_else(|_| "[]".into());
             write_json(&mut stream, 200, &cors_origin, &body).await?;
         }
+        ("GET", "/api/v1/provider-quotas") | ("GET", "/api/v1/termexo/quotas") => {
+            let accounts = storage.list_accounts().unwrap_or_default();
+            let quotas = build_external_provider_quotas(&accounts);
+            let body = serde_json::to_string(&quotas).unwrap_or_else(|_| "[]".into());
+            write_json(&mut stream, 200, &cors_origin, &body).await?;
+        }
+        ("GET", "/api/v1/carousel") => {
+            let accounts = storage.list_accounts().unwrap_or_default();
+            let settings = storage.get_settings().unwrap_or_default();
+            let items = select_bridge_carousel_accounts(&accounts, &settings);
+            let body = serde_json::json!({
+                "enabled": settings.pet_carousel_enabled,
+                "trayEnabled": settings.tray_carousel_enabled,
+                "mode": settings.pet_carousel_mode,
+                "intervalSeconds": settings.pet_carousel_interval_seconds.max(2),
+                "items": items
+            })
+            .to_string();
+            write_json(&mut stream, 200, &cors_origin, &body).await?;
+        }
         ("POST", "/api/v1/open-dashboard") => {
             crate::show_main_window(app);
+            write_json(&mut stream, 200, &cors_origin, r#"{"ok":true}"#).await?;
+        }
+        ("POST", "/api/v1/open-carousel") => {
+            crate::open_pet_carousel_settings(app);
             write_json(&mut stream, 200, &cors_origin, r#"{"ok":true}"#).await?;
         }
         ("POST", "/api/v1/refresh") => {
@@ -150,7 +377,59 @@ async fn handle_connection(
             tauri::async_runtime::spawn(async move {
                 let _ = crate::refresh_all_internal(&app_c, &storage_c).await;
             });
-            write_json(&mut stream, 202, &cors_origin, r#"{"ok":true,"status":"refresh_started"}"#).await?;
+            write_json(
+                &mut stream,
+                202,
+                &cors_origin,
+                r#"{"ok":true,"status":"refresh_started"}"#,
+            )
+            .await?;
+        }
+        ("POST", "/api/v1/external-event") => {
+            match serde_json::from_str::<ExternalEventInput>(body_raw.trim()) {
+                Ok(evt_in) => {
+                    let mood = match evt_in.mood.as_deref() {
+                        Some("alert") => PetMood::Alert,
+                        Some("sleepy") => PetMood::Sleepy,
+                        Some("celebrate") => PetMood::Celebrate,
+                        Some("offline") => PetMood::Offline,
+                        Some("normal") => PetMood::Normal,
+                        _ => match evt_in.event_type.as_deref() {
+                            Some("agent.rate_limited") | Some("agent.failed") => PetMood::Alert,
+                            Some("task.completed") => PetMood::Celebrate,
+                            Some("approval.required") | Some("user.input.required") => PetMood::Sleepy,
+                            _ => PetMood::Happy,
+                        },
+                    };
+                    let alert = PetAlertEvent {
+                        id: Uuid::new_v4().to_string(),
+                        account_id: evt_in
+                            .source
+                            .clone()
+                            .unwrap_or_else(|| "external".to_string()),
+                        account_label: evt_in.source.unwrap_or_else(|| "外部工作台".to_string()),
+                        kind: evt_in
+                            .event_type
+                            .unwrap_or_else(|| "external_event".to_string()),
+                        title: evt_in.title,
+                        message: evt_in.message,
+                        mood,
+                        created_at: Utc::now().to_rfc3339(),
+                    };
+                    let _ = app.emit("pet://alert", &alert);
+                    hub.publish("alert", &alert);
+                    write_json(&mut stream, 200, &cors_origin, r#"{"ok":true}"#).await?;
+                }
+                Err(_) => {
+                    write_json(
+                        &mut stream,
+                        400,
+                        &cors_origin,
+                        r#"{"error":"invalid_event_payload"}"#,
+                    )
+                    .await?;
+                }
+            }
         }
         ("GET", "/api/v1/events") => {
             let headers = format!(
@@ -164,6 +443,11 @@ async fn handle_connection(
             let initial = compute_pet_state(&accounts, &settings);
             if let Ok(json) = serde_json::to_string(&initial) {
                 let frame = format!("event: mood-update\ndata: {json}\n\n");
+                stream.write_all(frame.as_bytes()).await?;
+            }
+            let initial_quotas = build_external_provider_quotas(&accounts);
+            if let Ok(json) = serde_json::to_string(&initial_quotas) {
+                let frame = format!("event: quotas-updated\ndata: {json}\n\n");
                 stream.write_all(frame.as_bytes()).await?;
             }
 
@@ -234,6 +518,7 @@ async fn write_json(
     let reason = match status {
         200 => "OK",
         202 => "Accepted",
+        400 => "Bad Request",
         404 => "Not Found",
         _ => "Error",
     };
@@ -246,7 +531,8 @@ async fn write_json(
 }
 
 /// Self-contained transparent iframe widget served directly by YuLiang's local bridge
-/// at `http://127.0.0.1:47821/embed/pet`, enabling 1-line iframe embedding in any desktop/web app.
+/// at `http://127.0.0.1:47821/embed/pet`, enabling zero-dependency 1-line iframe embedding
+/// with LiangBao mascot + live 5h/1w rotating quota carousel.
 const EMBED_PET_IFRAME_HTML: &str = r##"<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -256,20 +542,34 @@ const EMBED_PET_IFRAME_HTML: &str = r##"<!doctype html>
 <style>
   html,body{margin:0;padding:0;background:transparent;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;user-select:none}
   .wrap{width:100vw;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;padding:6px;box-sizing:border-box}
-  .bubble{background:rgba(15,23,42,.92);color:#f1f5f9;border:1px solid rgba(100,116,139,.45);border-radius:14px;padding:8px 11px;font-size:11px;max-width:240px;margin-bottom:6px;box-shadow:0 8px 24px rgba(0,0,0,.35);display:none}
+  .bubble{background:rgba(15,23,42,.92);color:#f1f5f9;border:1px solid rgba(100,116,139,.45);border-radius:14px;padding:8px 11px;font-size:11px;max-width:236px;margin-bottom:6px;box-shadow:0 8px 24px rgba(0,0,0,.35);display:none}
   .bubble.show{display:block}
   .bubble .title{font-weight:600;color:#fcd34d;margin-bottom:2px}
   .pet{cursor:pointer;position:relative;display:flex;flex-direction:column;align-items:center;animation:fl 3.2s ease-in-out infinite}
-  @keyframes fl{0%,100%{transform:translateY(0)}50%{transform:translateY(-5px)}}
-  .pill{margin-top:-6px;background:rgba(15,23,42,.9);color:#e2e8f0;border:1px solid rgba(100,116,139,.4);border-radius:999px;padding:2px 9px;font-size:10px;display:flex;align-items:center;gap:5px}
-  .dot{width:7px;height:7px;border-radius:50%;background:#34d399}
+  @keyframes fl{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
+  .ticker{margin-top:-6px;width:214px;background:rgba(15,23,42,.92);color:#e2e8f0;border:1px solid rgba(100,116,139,.45);border-radius:14px;padding:5px 8px;font-size:10px;box-shadow:0 8px 22px rgba(2,6,23,.45);backdrop-filter:blur(10px)}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:6px}
+  .name{display:flex;align-items:center;gap:5px;min-width:0;font-weight:600;color:#f8fafc}
+  .name span.txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .dot{width:7px;height:7px;border-radius:50%;background:#34d399;flex-shrink:0}
+  .val{font-family:ui-monospace,monospace;font-weight:700;color:#6ee7b7;flex-shrink:0}
+  .windows{display:flex;gap:4px;margin-top:4px}
+  .wchip{flex:1;position:relative;overflow:hidden;display:flex;align-items:center;justify-content:space-between;padding:2px 5px;border-radius:6px;font-size:9px;font-family:ui-monospace,monospace;border:1px solid rgba(56,189,248,.3);background:rgba(14,165,233,.12);color:#bae6fd}
+  .wchip.w1{border-color:rgba(129,140,248,.32);background:rgba(99,102,241,.14);color:#c7d2fe}
+  .wchip.warn{border-color:rgba(251,191,36,.4);background:rgba(245,158,11,.15);color:#fde68a}
+  .wchip.crit{border-color:rgba(251,113,133,.45);background:rgba(244,63,94,.16);color:#fecdd3}
+  .wchip.none{border-style:dashed;border-color:rgba(100,116,139,.4);background:rgba(15,23,42,.5);color:#64748b}
+  .wbar{position:absolute;left:0;bottom:0;height:2px;background:#38bdf8}
+  .wchip.w1 .wbar{background:#818cf8}
+  .wchip.warn .wbar{background:#fbbf24}
+  .wchip.crit .wbar{background:#fb7185}
 </style>
 </head>
 <body>
 <div class="wrap">
   <div id="bubble" class="bubble"><div id="bTitle" class="title"></div><div id="bMsg"></div></div>
-  <div id="pet" class="pet" title="点击通知宿主 / 双击打开余粮">
-    <svg width="124" height="124" viewBox="0 0 200 200">
+  <div id="pet" class="pet" title="单击切换下一条 · 双击打开余粮">
+    <svg width="116" height="116" viewBox="0 0 200 200">
       <defs>
         <linearGradient id="fur" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FCD38D"/><stop offset="60%" stop-color="#F3AE5B"/><stop offset="100%" stop-color="#E18D3C"/></linearGradient>
         <linearGradient id="crm" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FFFBF0"/><stop offset="100%" stop-color="#FDECC8"/></linearGradient>
@@ -305,7 +605,13 @@ const EMBED_PET_IFRAME_HTML: &str = r##"<!doctype html>
       <ellipse cx="65" cy="144" rx="11" ry="8.5" transform="rotate(18 65 144)" fill="url(#fur)" stroke="#6B3F22" stroke-width="2.8"/>
       <ellipse cx="135" cy="144" rx="11" ry="8.5" transform="rotate(-18 135 144)" fill="url(#fur)" stroke="#6B3F22" stroke-width="2.8"/>
     </svg>
-    <div class="pill"><span id="dot" class="dot"></span><span id="label">余粮</span></div>
+    <div id="ticker" class="ticker">
+      <div class="row">
+        <div class="name"><span id="dot" class="dot"></span><span id="label" class="txt">余粮</span></div>
+        <span id="val" class="val"></span>
+      </div>
+      <div id="windows" class="windows" style="display:none"></div>
+    </div>
   </div>
 </div>
 <script>
@@ -314,13 +620,94 @@ const EMBED_PET_IFRAME_HTML: &str = r##"<!doctype html>
   const bMsg = document.getElementById('bMsg');
   const dot = document.getElementById('dot');
   const label = document.getElementById('label');
+  const valEl = document.getElementById('val');
+  const windowsEl = document.getElementById('windows');
   const spark = document.getElementById('spark');
   const grain = document.getElementById('grain');
 
+  let carouselItems = [];
+  let carouselIdx = 0;
+  let carouselTimer = null;
+  let hovered = false;
+
+  function shortCd(iso) {
+    if (!iso) return '';
+    const diff = Math.floor((new Date(iso).getTime() - Date.now()) / 1000);
+    if (isNaN(diff)) return '';
+    if (diff <= 0) return '↻0m';
+    const d = Math.floor(diff / 86400), h = Math.floor((diff % 86400) / 3600), m = Math.floor((diff % 3600) / 60);
+    if (d > 0) return '↻' + d + 'd' + h + 'h';
+    if (h > 0) return '↻' + h + 'h' + m + 'm';
+    return '↻' + Math.max(1, m) + 'm';
+  }
+
+  function fmtVal(a) {
+    if (a.quotaMode === 'percentage' && a.remaining != null) return Math.round(a.remaining) + '%';
+    if (a.quotaMode === 'currency' && a.remaining != null) {
+      const s = a.currency === 'CNY' ? '¥' : a.currency === 'USD' ? '$' : '';
+      return s + Number(a.remaining).toFixed(1);
+    }
+    if (a.quotaMode === 'unlimited_local') return (a.remaining || 0) + '模型';
+    return a.remainingPct != null ? Math.round(a.remainingPct) + '%' : '--';
+  }
+
+  function renderChip(kind, w) {
+    const cls = ['wchip', kind === '1w' ? 'w1' : ''];
+    if (!w) {
+      return '<div class="wchip none"><span>' + kind + '</span><span>无限</span></div>';
+    }
+    const pct = w.remainingPct;
+    if (pct != null && pct <= 10) cls.push('crit');
+    else if (pct != null && pct <= 20) cls.push('warn');
+    const v = pct != null ? Math.round(pct) + '%' : (w.used != null ? '$' + Number(w.used).toFixed(1) : '--');
+    const cd = shortCd(w.resetAt);
+    const bar = pct != null ? '<span class="wbar" style="width:' + Math.max(4, Math.min(100, pct)) + '%"></span>' : '';
+    return '<div class="' + cls.join(' ') + '"><span>' + kind + ' ' + v + '</span><span>' + cd + '</span>' + bar + '</div>';
+  }
+
+  function renderCarousel() {
+    if (!carouselItems.length) return;
+    const acc = carouselItems[carouselIdx % carouselItems.length];
+    label.textContent = acc.label || '余粮';
+    valEl.textContent = fmtVal(acc);
+    dot.style.background = (acc.health === 'critical' || acc.health === 'auth_error') ? '#fb7185' : acc.health === 'warning' ? '#fbbf24' : '#34d399';
+    const ws = acc.quotaWindows || [];
+    const w5 = ws.find((x) => x.kind === '5h');
+    const w1 = ws.find((x) => x.kind === '1w');
+    if (w5 || w1) {
+      windowsEl.style.display = 'flex';
+      windowsEl.innerHTML = renderChip('5h', w5) + renderChip('1w', w1);
+    } else {
+      windowsEl.style.display = 'none';
+    }
+  }
+
+  function loadCarousel() {
+    fetch('/api/v1/carousel')
+      .then((r) => r.json())
+      .then((cfg) => {
+        carouselItems = cfg.items || [];
+        renderCarousel();
+        if (carouselTimer) clearInterval(carouselTimer);
+        const ms = Math.max(2, cfg.intervalSeconds || 4) * 1000;
+        if (cfg.enabled !== false && carouselItems.length > 1) {
+          carouselTimer = setInterval(() => {
+            if (!hovered) {
+              carouselIdx = (carouselIdx + 1) % carouselItems.length;
+              renderCarousel();
+            }
+          }, ms);
+        }
+      })
+      .catch(() => {});
+  }
+
   function applyState(s) {
-    label.textContent = s.lowestPct != null ? ('最低 ' + Math.round(s.lowestPct) + '%') : (s.headline || '余粮');
-    const c = s.mood === 'alert' ? '#fb7185' : s.mood === 'sleepy' ? '#fbbf24' : s.mood === 'offline' ? '#94a3b8' : '#34d399';
-    dot.style.background = c;
+    if (!carouselItems.length) {
+      label.textContent = s.lowestPct != null ? ('最低 ' + Math.round(s.lowestPct) + '%') : (s.headline || '余粮');
+      const c = s.mood === 'alert' ? '#fb7185' : s.mood === 'sleepy' ? '#fbbf24' : s.mood === 'offline' ? '#94a3b8' : '#34d399';
+      dot.style.background = c;
+    }
     if (spark) spark.setAttribute('fill', s.mood === 'alert' ? '#fb7185' : s.mood === 'offline' ? '#94a3b8' : '#FDE047');
     if (grain) grain.style.opacity = s.mood === 'alert' ? '0.15' : s.mood === 'sleepy' ? '0.55' : '1';
     if (window.parent && window.parent !== window) {
@@ -335,8 +722,10 @@ const EMBED_PET_IFRAME_HTML: &str = r##"<!doctype html>
     if (ms) setTimeout(() => bubble.classList.remove('show'), ms);
   }
 
+  loadCarousel();
   const es = new EventSource('/api/v1/events');
   es.addEventListener('mood-update', (e) => applyState(JSON.parse(e.data)));
+  es.addEventListener('accounts-updated', () => loadCarousel());
   es.addEventListener('alert', (e) => {
     const a = JSON.parse(e.data);
     showBubble(a.title, a.message, 8000);
@@ -345,7 +734,16 @@ const EMBED_PET_IFRAME_HTML: &str = r##"<!doctype html>
     }
   });
 
-  document.getElementById('pet').addEventListener('dblclick', () => {
+  const petEl = document.getElementById('pet');
+  petEl.addEventListener('mouseenter', () => { hovered = true; });
+  petEl.addEventListener('mouseleave', () => { hovered = false; });
+  petEl.addEventListener('click', () => {
+    if (carouselItems.length > 1) {
+      carouselIdx = (carouselIdx + 1) % carouselItems.length;
+      renderCarousel();
+    }
+  });
+  petEl.addEventListener('dblclick', () => {
     fetch('/api/v1/open-dashboard', { method: 'POST' }).catch(() => {});
     if (window.parent && window.parent !== window) {
       window.parent.postMessage({ type: 'yuliang:open-dashboard' }, '*');
@@ -359,6 +757,73 @@ const EMBED_PET_IFRAME_HTML: &str = r##"<!doctype html>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::{HealthStatus, ProviderCategory, QuotaWindow, ResetPolicy};
+
+    fn sample_account_with_dual_windows() -> AccountRecord {
+        AccountRecord {
+            id: "acc-1".to_string(),
+            fingerprint: "fp-1".to_string(),
+            provider_id: "antigravity".to_string(),
+            provider_name: "Antigravity (agy)".to_string(),
+            category: ProviderCategory::CodingTool,
+            label: "Antigravity 主号".to_string(),
+            account_group: Some("主号".to_string()),
+            profile_dir: None,
+            tags: vec![],
+            masked_secret: Some("sk-ant****1234".to_string()),
+            base_url: None,
+            sources: vec![],
+            quota_mode: QuotaMode::Percentage,
+            currency: "%".to_string(),
+            remaining: Some(72.0),
+            total: Some(100.0),
+            used: Some(28.0),
+            remaining_pct: Some(72.0),
+            quota_windows: vec![
+                QuotaWindow {
+                    window_id: "5h".to_string(),
+                    label: "5h 瞬时池".to_string(),
+                    kind: "5h".to_string(),
+                    remaining_pct: Some(85.0),
+                    remaining: Some(85.0),
+                    total: Some(100.0),
+                    used: Some(15.0),
+                    unit: "%".to_string(),
+                    reset_at: Some("2026-11-28T20:00:00Z".to_string()),
+                    detail: Some("Gemini 85%".to_string()),
+                },
+                QuotaWindow {
+                    window_id: "1w".to_string(),
+                    label: "1w 周粮仓".to_string(),
+                    kind: "1w".to_string(),
+                    remaining_pct: Some(72.0),
+                    remaining: Some(72.0),
+                    total: Some(100.0),
+                    used: Some(28.0),
+                    unit: "%".to_string(),
+                    reset_at: Some("2026-12-03T12:00:00Z".to_string()),
+                    detail: None,
+                },
+            ],
+            reset_policy: ResetPolicy::RollingHours,
+            reset_interval_hours: Some(5),
+            reset_day_of_month: None,
+            next_reset_at: Some("2026-11-28T20:00:00Z".to_string()),
+            warn_threshold_pct: 20.0,
+            warn_threshold_amount: None,
+            remind_before_minutes: 15,
+            health: HealthStatus::Healthy,
+            sync_mode: SyncMode::LiveApi,
+            last_synced_at: Some("2026-11-28T16:00:00Z".to_string()),
+            last_error: None,
+            rate_limit_remaining_req: None,
+            rate_limit_remaining_tok: None,
+            rate_limit_reset: None,
+            enabled: true,
+            custom_probe: None,
+            notes: None,
+        }
+    }
 
     #[test]
     fn cors_allows_only_local_and_tauri_origins() {
@@ -367,5 +832,52 @@ mod tests {
         assert_eq!(allowed_cors_origin("tauri://localhost"), "tauri://localhost");
         assert_eq!(allowed_cors_origin("http://tauri.localhost"), "http://tauri.localhost");
         assert_eq!(allowed_cors_origin("https://evil.example.com"), "http://127.0.0.1");
+    }
+
+    #[test]
+    fn converts_dual_window_account_to_external_provider_quota_with_consumed_percent() {
+        let acc = sample_account_with_dual_windows();
+        let q = account_to_external_quota(&acc, 1_700_000_000_000);
+
+        assert_eq!(q.profile_id, "yuliang:acc-1");
+        assert_eq!(q.profile_name, "Antigravity 主号");
+        assert_eq!(q.provider, "Antigravity (agy)");
+        assert!(q.official);
+        assert!(q.diagnostic.is_none());
+        assert_eq!(q.entries.len(), 2);
+
+        // 85% remaining -> 15% consumed (Termexo QuotaEntry.percent semantics)
+        assert_eq!(q.entries[0].label, "5h 瞬时池 (Gemini 85%)");
+        assert_eq!(q.entries[0].unit, "percent");
+        assert_eq!(q.entries[0].percent, Some(15.0));
+        assert_eq!(q.entries[0].remaining, Some(85.0));
+        assert!(q.entries[0].resets_at.unwrap() > 1_700_000_000_000);
+
+        // 72% remaining -> 28% consumed
+        assert_eq!(q.entries[1].label, "1w 周粮仓");
+        assert_eq!(q.entries[1].percent, Some(28.0));
+        assert_eq!(q.entries[1].remaining, Some(72.0));
+    }
+
+    #[test]
+    fn converts_currency_account_without_windows_to_single_external_entry() {
+        let mut acc = sample_account_with_dual_windows();
+        acc.id = "ds-1".to_string();
+        acc.provider_name = "DeepSeek".to_string();
+        acc.label = "DeepSeek 主号".to_string();
+        acc.quota_mode = QuotaMode::Currency;
+        acc.currency = "CNY".to_string();
+        acc.remaining = Some(42.5);
+        acc.total = Some(100.0);
+        acc.used = Some(57.5);
+        acc.remaining_pct = Some(42.5);
+        acc.quota_windows.clear();
+
+        let q = account_to_external_quota(&acc, 1_700_000_000_000);
+        assert_eq!(q.entries.len(), 1);
+        assert_eq!(q.entries[0].unit, "currency");
+        assert_eq!(q.entries[0].currency.as_deref(), Some("CNY"));
+        assert_eq!(q.entries[0].remaining, Some(42.5));
+        assert_eq!(q.entries[0].percent, Some(57.5));
     }
 }

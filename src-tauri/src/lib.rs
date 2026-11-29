@@ -863,6 +863,9 @@ fn broadcast_state_updates(app: &AppHandle, storage: &Arc<AppStorage>, reset_ids
     // and wake the top menu bar carousel so changes reflect immediately
     if let Some(state) = app.try_state::<AppState>() {
         state.bridge_hub.publish("accounts-updated", &accounts);
+        state
+            .bridge_hub
+            .publish("quotas-updated", &crate::bridge::build_external_provider_quotas(&accounts));
         state.bridge_hub.publish("mood-update", &pet_state);
         render_tray_carousel_now(
             app,

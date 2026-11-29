@@ -1,131 +1,70 @@
-# 嵌入其他开源项目集成指南（以 `gemron/Termexo` 为例）
+# 开放本地额度桥接协议（Open Local Quota Bridge v1）与 Termexo 解耦接入指南
 
-余粮 (YuLiang) 提供**三种零冲突的跨框架嵌入方式**，支持将桌宠模式（含实时额度速览、低余量气泡、重置提醒、拖拽与事件回调）无缝嵌入 **Angular、React、Vue、Svelte、Electron、Tauri 2 或纯 Web 应用**：
+**余粮 (YuLiang)** 与 [`gemron/Termexo`](https://github.com/gemron/Termexo) 等开源桌面工作台遵循**业务完全解耦、零明文密钥暴露、严格回环 (`127.0.0.1`)** 的开放本地桥接协议：
 
-| 嵌入方式 | 适用场景 | 是否需要独立运行余粮 (YuLiang) | 样式隔离 |
-| --- | --- | --- | --- |
-| **方式一：`<yuliang-pet>` Web Component（推荐）** | `gemron/Termexo` (Angular 22 + Tauri 2)、React、Vue、Electron | 可选（`mode="bridge"` 自动连本机；`mode="manual"` 完全由宿主驱动） | Shadow DOM 完全隔离（不与 Tailwind/DaisyUI 冲突） |
-| **方式二：透明 `<iframe>` 嵌入** | 任何支持网页视图的桌面/Web 宿主 | 需要（连接 `http://127.0.0.1:47821/embed/pet`） | 浏览器级完全隔离 |
-| **方式三：本地 HTTP + SSE Bridge API** | 宿主想用自己的 UI 组件渲染大模型余额 | 需要（连接 `http://127.0.0.1:47821/api/v1/*`） | 宿主完全自控 |
+* **宿主侧零强依赖**：Termexo 等宿主无需在 `package.json` 引入任何余粮私有包，仅通过标准 `127.0.0.1` HTTP + SSE 接口即可接入。
+* **默认关闭、按需开启**：未启用桥接或余粮未运行时，宿主零报错、零性能损耗，在手机远程只读模式下自动静默禁用。
+* **数据契约直通**：余粮 `/api/v1/provider-quotas`（别名 `/api/v1/termexo/quotas`）直接输出符合 Termexo `ProviderQuota[]` 契约的 JSON（已自动将余粮的“剩余 %”转换为 Termexo 的“已用 `percent`”，将 ISO 时间转换为 Unix 毫秒 `resetsAt`，并拆分 `5h 瞬时池` 与 `1w 周粮仓` 双条目）。
 
 ---
 
-## 1. 在 `gemron/Termexo`（Angular 22 + Tauri 2）中嵌入桌宠模式
+## 1. 本地回环桥接 API 规范（v1，仅监听 `127.0.0.1:47821`）
 
-`gemron/Termexo` 前端基于 **Angular 22 + DaisyUI + Tailwind v4**，后端基于 **Tauri 2**，非常适合直接引入 `@yuliang/pet-embed` 的 `<yuliang-pet>` Web Component：
+CORS 仅放行 `http(s)://127.0.0.1*`、`http(s)://localhost*`、`tauri://*`、`http(s)://tauri.localhost*` 与 `app://*`，绝不返回明文 API Key。
 
-### 步骤 1：在 `apps/desktop-ui` 中安装或链接 SDK
-```bash
-# 方式 A：发布 npm 后安装
-npm --prefix apps/desktop-ui install @yuliang/pet-embed
+| 端点 | 方法 | 说明 |
+| --- | --- | --- |
+| `/api/v1/health` | `GET` | 探活与能力声明（返回 `protocolVersion: 1`、`capabilities`） |
+| `/api/v1/provider-quotas` | `GET` | **推荐（解耦协议）**：输出标准 `ProviderQuota[]`（含 5h / 1w 双窗口、`percent` 为已用占比、`resetsAt` 为毫秒时间戳、`profileId` 带 `yuliang:` 前缀） |
+| `/api/v1/termexo/quotas` | `GET` | `/api/v1/provider-quotas` 兼容别名 |
+| `/api/v1/carousel` | `GET` | 返回用户配置的「额度轮播列表」与切换间隔，供宿主同步轮播 |
+| `/api/v1/accounts` | `GET` | 返回余粮原生脱敏 `AccountRecord[]`（含 `quotaWindows`） |
+| `/api/v1/pet-state` | `GET` | 返回当前桌宠情绪、最低余量与最近重置倒计时 |
+| `/api/v1/summary` | `GET` | 返回全局账号健康度与折合总余额汇总 |
+| `/api/v1/events` | `GET` (SSE) | 实时推送 `mood-update`、`quotas-updated`、`accounts-updated`、`alert` 事件流 |
+| `/api/v1/refresh` | `POST` | 触发立即刷新所有大模型账号额度 |
+| `/api/v1/open-dashboard` | `POST` | 唤起余粮主管理窗口 |
+| `/api/v1/open-carousel` | `POST` | 唤起余粮「额度轮播列表」配置页 |
+| `/api/v1/external-event` | `POST` | 接收宿主推送的状态事件（如 `agent.rate_limited`、`task.completed`）并联动粮宝桌宠提醒 |
+| `/embed/pet` | `GET` | 自包含透明伴侣桌宠 iframe（内置粮宝 + 5h/1w 轮播条，零宿主依赖） |
 
-# 方式 B：本地联调
-npm --prefix apps/desktop-ui install ../yuliang/packages/pet-embed
-```
+---
 
-### 步骤 2：在 Termexo 的根组件（如 `AppComponent`）注册并放置桌宠
-```ts
-import { Component, CUSTOM_ELEMENTS_SCHEMA } from "@angular/core";
-import "@yuliang/pet-embed"; // 自动注册 <yuliang-pet>
+## 2. 在 `gemron/Termexo` 中接入余粮（完全解耦模式）
 
-@Component({
-  selector: "app-root",
-  standalone: true,
-  schemas: [CUSTOM_ELEMENTS_SCHEMA],
-  template: `
-    <!-- Termexo 原有工作台布局 -->
-    <router-outlet></router-outlet>
+Termexo 已支持通过「外部额度桥接（External Quota Bridge）」接入任何符合上述开放协议的本地额度工具：
 
-    <!-- 嵌入余粮桌宠：自动连接本机 127.0.0.1:47821 桥接服务 -->
+1. 启动余粮桌面端（默认监听 `http://127.0.0.1:47821`，可在余粮设置中调整端口或开关）。
+2. 在 Termexo 中打开 **设置 → 外部额度桥接**，点击 **「余粮 (YuLiang)」** 预设（或填入任意 `http://127.0.0.1:<port>`），开启桥接。
+3. **数据合并规则**：Termexo 原生读取成功的供应商卡片保持优先；余粮扫描到的中转站（OneAPI / NewAPI / OpenRouter / 硅基流动 / 302.AI / AiHubMix）、本地引擎与多账号分身自动并入右侧 Inspector「供应商余量」；若 Termexo 原生条目因报错无法读取，也会自动由余粮数据补位。
+4. **可选伴侣浮窗**：开启「显示伴侣桌宠浮窗」后，Termexo 仅在本地桌面模式懒加载一个透明 `<iframe src="http://127.0.0.1:47821/embed/pet">`，零样式冲突、零打包体积增量，关闭余粮或切换手机远程模式时自动隐藏。
+
+---
+
+## 3. 在其他 Web / React / Vue / Electron 项目中嵌入 `<yuliang-pet>`
+
+如需直接在任意前端应用中嵌入 Web Component，可使用 `@yuliang/pet-embed`（Shadow DOM 样式完全隔离，并导出 `fromProviderQuotas` / `toProviderQuotas` 双向协议转换器）：
+
+```tsx
+import "@yuliang/pet-embed";
+
+export function WorkspaceWithPet() {
+  return (
     <yuliang-pet
       bridge-url="http://127.0.0.1:47821"
       position="bottom-right"
       draggable="true"
-      (yuliang:open-dashboard)="onOpenQuotaDrawer()"
-      (yuliang:account-click)="onSelectAgentAccount($event)"
-    ></yuliang-pet>
-  `,
-})
-export class AppComponent {
-  onOpenQuotaDrawer() {
-    // 可选：打开 Termexo 内部额度抽屉，或直接让余粮弹出主面板
-  }
-
-  onSelectAgentAccount(event: Event) {
-    const account = (event as CustomEvent).detail;
-    console.log("用户在桌宠点击了大模型账号：", account);
-  }
+    />
+  );
 }
 ```
 
-### 步骤 3（可选）：宿主离线/直推模式（无需启动独立余粮桌面端）
-如果 Termexo 希望直接在自身 Tauri 进程内提供数据给桌宠，只需设置 `mode="manual"` 并推送状态：
-```ts
-import { mountYuLiangPet } from "@yuliang/pet-embed";
+或使用 1 行零依赖 `<iframe>`：
 
-const pet = mountYuLiangPet({
-  mode: "manual",
-  position: "bottom-right",
-  onRefresh: () => syncTermexoAgentQuotas(),
-});
-
-pet.setAccounts([
-  { id: "claude", label: "Claude Code", providerName: "Claude Code", remainingPct: 68, health: "healthy" },
-  { id: "codex", label: "Codex CLI", providerName: "OpenAI Codex CLI", remainingPct: 18, health: "warning" },
-]);
-
-pet.pushAlert({
-  title: "⏰ Claude Code 即将重置",
-  message: "5 小时滚动窗口还剩 15 分钟重置！",
-  mood: "celebrate",
-});
-```
-
----
-
-## 2. 在 React / Vue / Electron 中嵌入
-
-### React / Next.js / Vite
-```tsx
-import { useEffect, useRef } from "react";
-import "@yuliang/pet-embed";
-
-export function WorkspaceWithPet() {
-  const petRef = useRef<HTMLElement>(null);
-
-  useEffect(() => {
-    const el = petRef.current;
-    const handler = () => console.log("打开账号面板");
-    el?.addEventListener("yuliang:open-dashboard", handler);
-    return () => el?.removeEventListener("yuliang:open-dashboard", handler);
-  }, []);
-
-  return <yuliang-pet ref={petRef} bridge-url="http://127.0.0.1:47821" position="bottom-right" />;
-}
-```
-
-### 零依赖 1 行 `<iframe>` 嵌入
 ```html
 <iframe
   src="http://127.0.0.1:47821/embed/pet"
-  style="position:fixed;right:16px;bottom:16px;width:260px;height:260px;border:0;background:transparent;z-index:9999"
+  style="position:fixed;right:16px;bottom:16px;width:248px;height:248px;border:0;background:transparent;z-index:9999"
   allowtransparency="true"
 ></iframe>
 ```
-
----
-
-## 3. 本地回环桥接 API 规范（仅监听 `127.0.0.1`）
-
-余粮 (YuLiang) 默认开启本机嵌入桥接（可在设置中关闭或修改端口，绝不暴露明文 API Key，CORS 仅放行 `localhost` / `127.0.0.1` / `tauri://`）：
-
-| 端点 | 方法 | 说明 |
-| --- | --- | --- |
-| `/api/v1/health` | `GET` | 桥接服务探活与版本信息 |
-| `/api/v1/pet-state` | `GET` | 获取当前桌宠情绪、最低余量与最近重置倒计时 |
-| `/api/v1/summary` | `GET` | 获取全局账号健康度与折合总余额汇总 |
-| `/api/v1/accounts` | `GET` | 获取脱敏后的所有大模型账号额度列表（无明文密钥） |
-| `/api/v1/events` | `GET` (SSE) | 实时订阅 `mood-update`、`accounts-updated`、`alert` 事件流 |
-| `/api/v1/refresh` | `POST` | 触发立即刷新所有大模型账号额度 |
-| `/api/v1/open-dashboard` | `POST` | 唤起余粮 (YuLiang) 主管理窗口 |
-| `/embed/pet` | `GET` | 内置免依赖透明桌宠 iframe 页面 |
