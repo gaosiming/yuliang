@@ -38,12 +38,13 @@ import {
 import { AccountModal } from "./components/AccountModal";
 import { ConsentModal } from "./components/ConsentModal";
 import { Live2DManagerModal } from "./components/Live2DManagerModal";
-import { resolveBuiltInMascotId } from "./components/petMotion";
+import { BUILTIN_STARFLEET_ID, resolveBuiltInMascotId } from "./components/petMotion";
 import {
   CompactDualWindowPills,
   QuotaDualWindowPanel,
 } from "./components/QuotaDualWindowPanel";
 import { ScanModal } from "./components/ScanModal";
+import { StarfleetMascot } from "./components/StarfleetMascot";
 import { YuLiangMascot } from "./components/YuLiangMascot";
 
 const LazyPetDebugStudio = React.lazy(() =>
@@ -381,21 +382,47 @@ export const App: React.FC = () => {
     );
   };
 
+  const isStarfleetActive = settings.activeLive2dModelId === BUILTIN_STARFLEET_ID;
+
+  useEffect(() => {
+    const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    if (link) {
+      link.href = isStarfleetActive ? "/favicon-starfleet.png" : "/favicon.png";
+    }
+  }, [isStarfleetActive]);
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
       {/* Top Header */}
       <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md px-6 py-3">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-500/20 via-slate-900 to-cyan-500/20 border border-amber-400/30 flex items-center justify-center shadow-lg shadow-amber-500/10 overflow-hidden">
-              <YuLiangMascot
-                mood="happy"
-                sizeClass="w-10 h-10"
-                showAura={false}
-                animated={false}
-                interactive={false}
-                autoIdleActions={false}
-              />
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shadow-lg overflow-hidden border ${
+                isStarfleetActive
+                  ? "bg-gradient-to-br from-cyan-500/20 via-slate-900 to-indigo-500/25 border-cyan-400/40 shadow-cyan-500/10"
+                  : "bg-gradient-to-br from-amber-500/20 via-slate-900 to-cyan-500/20 border-amber-400/30 shadow-amber-500/10"
+              }`}
+            >
+              {isStarfleetActive ? (
+                <StarfleetMascot
+                  mood="happy"
+                  sizeClass="w-10 h-10"
+                  showAura={false}
+                  animated={false}
+                  interactive={false}
+                  autoIdleActions={false}
+                />
+              ) : (
+                <YuLiangMascot
+                  mood="happy"
+                  sizeClass="w-10 h-10"
+                  showAura={false}
+                  animated={false}
+                  interactive={false}
+                  autoIdleActions={false}
+                />
+              )}
             </div>
             <div>
               <div className="flex items-center gap-2">

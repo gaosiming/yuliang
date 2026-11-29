@@ -456,6 +456,83 @@ fn set_pet_bubble_expanded(
     Ok(())
 }
 
+const ICON_LIANGBAO_DOCK: &[u8] = include_bytes!("../icons/128x128@2x.png");
+const ICON_LIANGBAO_TRAY: &[u8] = include_bytes!("../icons/32x32.png");
+const ICON_STARFLEET_DOCK: &[u8] = include_bytes!("../icons/starfleet-256.png");
+const ICON_STARFLEET_TRAY: &[u8] = include_bytes!("../icons/starfleet-32.png");
+
+/// Resolves `(dock_or_window_png_bytes, tray_png_bytes)` matching the currently active pet mascot.
+/// Supports built-in LiangBao, built-in Starfleet Nova-7, and custom PNG pet packs.
+fn resolve_pet_icon_bytes(storage: &AppStorage) -> (Vec<u8>, Vec<u8>) {
+    let settings = storage.get_settings().unwrap_or_default();
+    match settings.active_live2d_model_id.as_deref() {
+        Some("builtin:starfleet") => (
+            ICON_STARFLEET_DOCK.to_vec(),
+            ICON_STARFLEET_TRAY.to_vec(),
+        ),
+        Some(custom_id) => {
+            if let Ok(models) = storage.list_live2d_models() {
+                if let Some(model) = models.into_iter().find(|m| m.id == custom_id) {
+                    if let Some(pack) = live2d::load_custom_pet_pack(&model, true) {
+                        let idle_path = PathBuf::from(&pack.states.idle);
+                        let is_png = idle_path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .map(|e| e.eq_ignore_ascii_case("png"))
+                            .unwrap_or(false);
+                        if is_png {
+                            if let Ok(bytes) = std::fs::read(&idle_path) {
+                                if tauri::image::Image::from_bytes(&bytes).is_ok() {
+                                    return (bytes.clone(), bytes);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            (ICON_LIANGBAO_DOCK.to_vec(), ICON_LIANGBAO_TRAY.to_vec())
+        }
+        None => (ICON_LIANGBAO_DOCK.to_vec(), ICON_LIANGBAO_TRAY.to_vec()),
+    }
+}
+
+/// Dynamically updates the running app's icon across macOS Dock, top menu bar / system tray,
+/// and Windows/Linux taskbar window icons to match the active desktop pet character.
+fn sync_app_icon_for_pet(app: &AppHandle, storage: &AppStorage) {
+    let (dock_bytes, tray_bytes) = resolve_pet_icon_bytes(storage);
+
+    // 1. Update top menu bar / system tray icon
+    if let Some(tray) = app.tray_by_id("main-tray") {
+        if let Ok(tray_img) = tauri::image::Image::from_bytes(&tray_bytes) {
+            let _ = tray.set_icon(Some(tray_img));
+        }
+    }
+
+    // 2. Update main window icon (Windows taskbar & Linux window/panel icon)
+    if let Some(main_win) = app.get_webview_window("main") {
+        if let Ok(win_img) = tauri::image::Image::from_bytes(&dock_bytes) {
+            let _ = main_win.set_icon(win_img);
+        }
+    }
+
+    // 3. Update macOS Dock application icon live on the AppKit main thread
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app.run_on_main_thread(move || {
+            use objc2::{AllocAnyThread, MainThreadMarker};
+            use objc2_app_kit::{NSApplication, NSImage};
+            use objc2_foundation::NSData;
+
+            let mtm = unsafe { MainThreadMarker::new_unchecked() };
+            let ns_app = NSApplication::sharedApplication(mtm);
+            let data = NSData::with_bytes(&dock_bytes);
+            if let Some(app_icon) = NSImage::initWithData(NSImage::alloc(), &data) {
+                unsafe { ns_app.setApplicationIconImage(Some(&app_icon)) };
+            }
+        });
+    }
+}
+
 #[tauri::command]
 fn update_settings(
     app: AppHandle,
@@ -478,6 +555,8 @@ fn update_settings(
             let _ = pet.hide();
         }
     }
+
+    sync_app_icon_for_pet(&app, &state.storage);
 
     // Apply OS launch-at-login via tauri-plugin-autostart
     let autostart = app.autolaunch();
@@ -700,6 +779,7 @@ fn import_live2d_model_cmd(
     state.storage.save_settings(&settings)?;
 
     let _ = app.emit("pet://model-changed", &model);
+    sync_app_icon_for_pet(&app, &state.storage);
     Ok(model)
 }
 
@@ -718,6 +798,7 @@ fn generate_custom_pet_pack_cmd(
 
     let _ = app.emit("pet://model-changed", &model);
     let _ = app.emit("pet://pack-updated", &pack);
+    sync_app_icon_for_pet(&app, &state.storage);
     Ok(model)
 }
 
@@ -755,6 +836,7 @@ fn select_live2d_model(
     let mut settings = state.storage.get_settings()?;
     settings.active_live2d_model_id = model_id.clone();
     state.storage.save_settings(&settings)?;
+    sync_app_icon_for_pet(&app, &state.storage);
     let _ = app.emit("settings://updated", &settings);
     let _ = app.emit("pet://model-selected", model_id);
     Ok(())
@@ -772,6 +854,7 @@ fn delete_live2d_model(
     if settings.active_live2d_model_id.as_deref() == Some(&model_id) {
         settings.active_live2d_model_id = None;
         state.storage.save_settings(&settings)?;
+        sync_app_icon_for_pet(&app, &state.storage);
         let _ = app.emit("pet://model-selected", Option::<String>::None);
     }
     Ok(())
@@ -1594,7 +1677,8 @@ fn setup_tray(app: &tauri::App, storage: &AppStorage) -> tauri::Result<()> {
             }
         });
 
-    if let Ok(small_icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png")) {
+    let (_, initial_tray_bytes) = resolve_pet_icon_bytes(storage);
+    if let Ok(small_icon) = tauri::image::Image::from_bytes(&initial_tray_bytes) {
         builder = builder.icon(small_icon);
     } else if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
@@ -1704,6 +1788,7 @@ pub fn run() {
                     let _ = tray.set_visible(false);
                     let _ = tray.set_visible(true);
                 }
+                sync_app_icon_for_pet(&tray_handle, &tray_storage);
                 let paused0 = tray_carousel_paused.load(Ordering::Relaxed);
                 let idx0 = tray_carousel_index.load(Ordering::Relaxed);
                 render_tray_carousel_now(&tray_handle, &tray_storage, idx0, paused0, true);
@@ -1808,6 +1893,7 @@ pub fn run() {
                         s.pet_character_visible = true;
                         let _ = state.storage.save_settings(&s);
                         apply_pet_window_geometry(app, &s);
+                        sync_app_icon_for_pet(app, &state.storage);
                         let _ = app.emit("settings://updated", &s);
                         let _ = app.emit("pet://model-selected", s.active_live2d_model_id.clone());
                         state.bridge_hub.publish("settings-updated", &s);
