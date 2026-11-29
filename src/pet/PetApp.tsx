@@ -40,6 +40,8 @@ declare global {
             y: number;
             width: number;
             height: number;
+            motion?: (group: string, index?: number) => Promise<boolean> | void;
+            expression?: (id?: string | number) => Promise<boolean> | void;
           }>;
         };
       };
@@ -89,6 +91,10 @@ export const PetApp: React.FC = () => {
   const [activePack, setActivePack] = useState<CustomPetPackManifest | null>(null);
   const [live2dLoaded, setLive2dLoaded] = useState(false);
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
+  const live2dModelRef = useRef<{
+    motion?: (group: string, index?: number) => Promise<boolean> | void;
+    expression?: (id?: string | number) => Promise<boolean> | void;
+  } | null>(null);
   const alertTimerRef = useRef<number | null>(null);
   const dragOriginRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -158,6 +164,15 @@ export const PetApp: React.FC = () => {
           setDebugPreview(null);
         } else {
           setDebugPreview(e.payload);
+          if (e.payload?.cubismMotion && live2dModelRef.current?.motion) {
+            live2dModelRef.current.motion(
+              e.payload.cubismMotion.group,
+              e.payload.cubismMotion.index
+            );
+          }
+          if (e.payload?.cubismExpression && live2dModelRef.current?.expression) {
+            live2dModelRef.current.expression(e.payload.cubismExpression);
+          }
         }
       }),
     ];
@@ -228,6 +243,7 @@ export const PetApp: React.FC = () => {
   // skipping when the active model is a generated Custom Asset Pet Pack.
   useEffect(() => {
     setLive2dLoaded(false);
+    live2dModelRef.current = null;
     if (
       !characterVisible ||
       !activeModel ||
@@ -266,6 +282,7 @@ export const PetApp: React.FC = () => {
         model.x = 95 - (model.width * scale) / 2;
         model.y = 95 - (model.height * scale) / 2;
         app.stage.addChild(model);
+        live2dModelRef.current = model;
         setLive2dLoaded(true);
       } catch {
         setLive2dLoaded(false);
@@ -275,6 +292,7 @@ export const PetApp: React.FC = () => {
     mountLive2D();
     return () => {
       cancelled = true;
+      live2dModelRef.current = null;
       if (app) app.destroy(true);
     };
   }, [activeModel, characterVisible]);
@@ -346,6 +364,7 @@ export const PetApp: React.FC = () => {
   };
 
   const effectiveMood: PetMood = debugPreview?.mood || activeAlert?.mood || petState.mood;
+  const forceBuiltInPreview = Boolean(debugPreview?.mascot);
   const effectiveBuiltInMascot =
     debugPreview?.mascot ||
     resolveBuiltInMascotId(settings?.activeLive2dModelId ?? petState.activeModelId);
@@ -383,17 +402,17 @@ export const PetApp: React.FC = () => {
           <div
             ref={canvasHostRef}
             className={`absolute inset-0 flex items-center justify-center ${
-              live2dLoaded && !debugPreview ? "opacity-100" : "opacity-0 pointer-events-none"
+              live2dLoaded && !forceBuiltInPreview ? "opacity-100" : "opacity-0 pointer-events-none"
             }`}
           />
 
           {/* Custom Generated Asset Pet Pack Renderer */}
-          {!live2dLoaded && activePack && !debugPreview && (
+          {!live2dLoaded && activePack && !forceBuiltInPreview && (
             <CustomPackRenderer pack={activePack} mood={effectiveMood} />
           )}
 
           {/* Built-in Interactive Mascot: Starfleet Nova-7 OR LiangBao */}
-          {((!live2dLoaded && !activePack) || Boolean(debugPreview)) &&
+          {((!live2dLoaded && !activePack) || forceBuiltInPreview) &&
             (effectiveBuiltInMascot === "starfleet" ? (
               <StarfleetMascot
                 mood={effectiveMood}

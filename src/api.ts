@@ -55,6 +55,8 @@ export const api = {
   generateCustomPetPack: (input: GeneratePetPackInput) =>
     invoke<Live2DModelInfo>("generate_custom_pet_pack_cmd", { input }),
   getActivePetPack: () => invoke<CustomPetPackManifest | null>("get_active_pet_pack"),
+  getPetPackById: (modelId: string) =>
+    invoke<CustomPetPackManifest | null>("get_pet_pack_by_id", { modelId }),
   selectLive2dModel: (modelId: string | null) =>
     invoke<void>("select_live2d_model", { modelId }),
   deleteLive2dModel: (modelId: string) =>

@@ -675,6 +675,18 @@ fn get_active_pet_pack(state: State<'_, AppState>) -> Result<Option<CustomPetPac
 }
 
 #[tauri::command]
+fn get_pet_pack_by_id(
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<Option<CustomPetPackManifest>, String> {
+    let models = state.storage.list_live2d_models()?;
+    let Some(model) = models.into_iter().find(|m| m.id == model_id) else {
+        return Ok(None);
+    };
+    Ok(live2d::load_custom_pet_pack(&model, true))
+}
+
+#[tauri::command]
 fn select_live2d_model(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1646,6 +1658,7 @@ pub fn run() {
             import_live2d_model_cmd,
             generate_custom_pet_pack_cmd,
             get_active_pet_pack,
+            get_pet_pack_by_id,
             select_live2d_model,
             delete_live2d_model,
             test_pet_alert,

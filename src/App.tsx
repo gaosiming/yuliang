@@ -38,13 +38,17 @@ import {
 import { AccountModal } from "./components/AccountModal";
 import { ConsentModal } from "./components/ConsentModal";
 import { Live2DManagerModal } from "./components/Live2DManagerModal";
-import { PetDebugStudio, resolveBuiltInMascotId } from "./components/PetDebugStudio";
+import { resolveBuiltInMascotId } from "./components/petMotion";
 import {
   CompactDualWindowPills,
   QuotaDualWindowPanel,
 } from "./components/QuotaDualWindowPanel";
 import { ScanModal } from "./components/ScanModal";
 import { YuLiangMascot } from "./components/YuLiangMascot";
+
+const LazyPetDebugStudio = React.lazy(() =>
+  import("./components/PetDebugStudio").then((m) => ({ default: m.PetDebugStudio }))
+);
 import type {
   AccountRecord,
   AppSettings,
@@ -1137,13 +1141,15 @@ export const App: React.FC = () => {
         />
       )}
       {import.meta.env.DEV && showPetDebugModal && (
-        <PetDebugStudio
-          initialMascot={resolveBuiltInMascotId(settings.activeLive2dModelId)}
-          onAppliedModelId={(modelId) =>
-            setSettings((s) => ({ ...s, activeLive2dModelId: modelId }))
-          }
-          onClose={() => setShowPetDebugModal(false)}
-        />
+        <React.Suspense fallback={null}>
+          <LazyPetDebugStudio
+            initialMascot={resolveBuiltInMascotId(settings.activeLive2dModelId)}
+            onAppliedModelId={(modelId) =>
+              setSettings((s) => ({ ...s, activeLive2dModelId: modelId }))
+            }
+            onClose={() => setShowPetDebugModal(false)}
+          />
+        </React.Suspense>
       )}
       {settingsLoaded && !settings.consentAccepted && (
         <ConsentModal onAccept={handleAcceptConsent} onDecline={handleDeclineConsent} />
