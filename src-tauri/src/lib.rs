@@ -2338,6 +2338,18 @@ fn setup_tray(app: &tauri::App, storage: &AppStorage) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Determines which windows should be shown on app launch: `(show_main, show_pet)`.
+/// - Normal launch (`consent_accepted == true`): never opens main window; shows pet only if enabled,
+///   otherwise shows only the system tray / menu bar status.
+/// - First launch (`consent_accepted == false`): opens main once for the privacy consent dialog.
+fn compute_startup_window_visibility(consent_accepted: bool, pet_visible: bool) -> (bool, bool) {
+    if !consent_accepted {
+        (true, false)
+    } else {
+        (false, pet_visible)
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -2370,12 +2382,18 @@ pub fn run() {
             );
             let settings = storage.get_settings().unwrap_or_default();
 
-            // Respect persisted pet window settings on startup (keep hidden until first-launch consent accepted)
+            let (show_main_on_launch, show_pet_on_launch) =
+                compute_startup_window_visibility(settings.consent_accepted, settings.pet_visible);
+
+            // Never auto-open the main window on normal launch; only show pet (if enabled) + menu bar status.
+            // On first launch before consent is accepted, show main once for the one-time consent dialog.
             apply_pet_window_geometry(app.handle(), &settings);
             if let Some(pet) = app.get_webview_window("pet") {
                 let _ = pet.set_always_on_top(settings.pet_always_on_top);
                 let _ = pet.set_visible_on_all_workspaces(true);
-                if !settings.pet_visible || !settings.consent_accepted {
+                if show_pet_on_launch {
+                    let _ = pet.show();
+                } else {
                     let _ = pet.hide();
                 }
             }
@@ -2386,6 +2404,12 @@ pub fn run() {
 
             // Close main dashboard -> hide to system tray instead of exiting
             if let Some(main_win) = app.get_webview_window("main") {
+                if show_main_on_launch {
+                    let _ = main_win.show();
+                    let _ = main_win.set_focus();
+                } else {
+                    let _ = main_win.hide();
+                }
                 let win_clone = main_win.clone();
                 main_win.on_window_event(move |event| {
                     if let WindowEvent::CloseRequested { api, .. } = event {
@@ -2977,5 +3001,16 @@ mod tray_carousel_tests {
             format_tray_account_title(&local, false, "used"),
             "🟢 Ollama 6模型"
         );
+    }
+
+    #[test]
+    fn startup_window_visibility_never_opens_main_on_normal_launch() {
+        // Normal launch with pet enabled: main hidden, pet visible (+ tray status bar)
+        assert_eq!(compute_startup_window_visibility(true, true), (false, true));
+        // Normal launch with pet hidden/disabled: both hidden (only tray/menu bar status)
+        assert_eq!(compute_startup_window_visibility(true, false), (false, false));
+        // First-time launch before consent: show main once for consent dialog
+        assert_eq!(compute_startup_window_visibility(false, true), (true, false));
+        assert_eq!(compute_startup_window_visibility(false, false), (true, false));
     }
 }

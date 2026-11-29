@@ -15,7 +15,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "余粮 (YuLiang) — 全平台大模型账号与额度管家",
+        "title": "余粮 (YuLiang)",
         "url": "index.html",
         "width": 1160,
         "height": 760,
@@ -23,11 +23,11 @@
         "minHeight": 620,
         "resizable": true,
         "center": true,
-        "visible": true
+        "visible": false
       },
       {
         "label": "pet",
-        "title": "余粮桌宠 (YuLiang Pet)",
+        "title": "余粮桌宠",
         "url": "pet.html",
         "width": 276,
         "height": 264,
@@ -38,7 +38,7 @@
         "visibleOnAllWorkspaces": true,
         "skipTaskbar": true,
         "shadow": false,
-        "visible": true
+        "visible": false
       }
     ],
     "security": {
