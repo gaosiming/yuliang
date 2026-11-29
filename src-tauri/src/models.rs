@@ -441,6 +441,8 @@ pub struct AppSettings {
     pub pet_carousel_interval_seconds: u32,
     #[serde(default = "default_quota_display_mode")]
     pub quota_display_mode: String, // "remaining" | "used"
+    #[serde(default = "default_pet_character_visible")]
+    pub pet_character_visible: bool,
 }
 
 fn default_bridge_enabled() -> bool {
@@ -471,6 +473,10 @@ fn default_quota_display_mode() -> String {
     "remaining".to_string()
 }
 
+fn default_pet_character_visible() -> bool {
+    true
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -498,6 +504,7 @@ impl Default for AppSettings {
             pet_carousel_account_ids: Vec::new(),
             pet_carousel_interval_seconds: 4,
             quota_display_mode: "remaining".to_string(),
+            pet_character_visible: true,
         }
     }
 }

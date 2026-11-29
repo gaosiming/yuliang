@@ -308,6 +308,7 @@ export interface AppSettings {
   petCarouselAccountIds: string[];
   petCarouselIntervalSeconds: number;
   quotaDisplayMode: QuotaDisplayMode;
+  petCharacterVisible: boolean;
 }
 
 export interface DashboardSummary {

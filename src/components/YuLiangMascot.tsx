@@ -62,8 +62,8 @@ export const YuLiangMascot: React.FC<YuLiangMascotProps> = ({
   const isHappy = mood === "happy" || mood === "normal";
 
   // When aura is enabled, expand viewBox evenly so the entire 360° halo fades to 0% opacity
-  // strictly inside the SVG canvas with zero rectangular edge clipping.
-  const viewBox = showAura ? "-44 -40 288 280" : "0 0 200 200";
+  // strictly inside the SVG canvas with zero rectangular edge clipping and minimal top slack.
+  const viewBox = showAura ? "-36 -24 272 256" : "0 0 200 200";
 
   return (
     <div className={`relative flex items-center justify-center overflow-visible ${animClass}`}>
@@ -125,7 +125,7 @@ export const YuLiangMascot: React.FC<YuLiangMascotProps> = ({
         </defs>
 
         {/* === Full Unclipped Circular Aura Behind LiangBao === */}
-        {showAura && <circle cx="100" cy="102" r="134" fill={`url(#${ids.aura})`} />}
+        {showAura && <circle cx="100" cy="104" r="124" fill={`url(#${ids.aura})`} />}
 
         {/* === Soft Contact Shadow Under Feet === */}
         {showAura && <ellipse cx="100" cy="182" rx="54" ry="11" fill={`url(#${ids.shadow})`} />}

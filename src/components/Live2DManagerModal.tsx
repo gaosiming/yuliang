@@ -762,31 +762,53 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
           ) : activeTab === "carousel" ? (
             /* Live2D & Top Menu Bar Quota Carousel Config Tab */
             <div className="space-y-4">
-              {/* Top Toggles: Live2D Pet + Top Menu Bar (macOS Status Bar / App Header) */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-800 bg-slate-950/70 cursor-pointer hover:border-slate-700 transition">
+              {/* Top Toggles: Floating Pet Character + Bottom Carousel + Top Menu Bar */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-800 bg-slate-950/70 cursor-pointer hover:border-slate-700 transition">
                   <input
                     type="checkbox"
-                    checked={localSettings.petCarouselEnabled}
-                    onChange={(e) =>
+                    checked={localSettings.petCharacterVisible !== false}
+                    onChange={(e) => {
+                      const nextChar = e.target.checked;
                       setLocalSettings((s) => ({
                         ...s,
-                        petCarouselEnabled: e.target.checked,
-                      }))
-                    }
-                    className="mt-1 accent-emerald-500"
+                        petCharacterVisible: nextChar,
+                        petCarouselEnabled: nextChar ? s.petCarouselEnabled : true,
+                      }));
+                    }}
+                    className="mt-1 accent-amber-500"
                   />
                   <div>
-                    <div className="text-sm font-medium text-white">
-                      开启 Live2D 桌宠额度轮播
-                    </div>
-                    <div className="text-xs text-slate-400 mt-0.5">
-                      在桌宠下方循环轮播所选账号额度，支持鼠标滚轮切换、悬停暂停与箭头翻页
+                    <div className="text-xs font-medium text-white">显示桌宠形象</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      取消勾选后将隐藏小仓鼠，仅保留精简悬浮余粮轮播窗
                     </div>
                   </div>
                 </label>
 
-                <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-800 bg-slate-950/70 cursor-pointer hover:border-slate-700 transition">
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-800 bg-slate-950/70 cursor-pointer hover:border-slate-700 transition">
+                  <input
+                    type="checkbox"
+                    checked={localSettings.petCarouselEnabled}
+                    onChange={(e) => {
+                      const nextCarousel = e.target.checked;
+                      setLocalSettings((s) => ({
+                        ...s,
+                        petCarouselEnabled: nextCarousel,
+                        petCharacterVisible: nextCarousel ? s.petCharacterVisible : true,
+                      }));
+                    }}
+                    className="mt-1 accent-emerald-500"
+                  />
+                  <div>
+                    <div className="text-xs font-medium text-white">显示底部余粮轮播</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      在桌宠下方轮播所选账号额度（也可在桌宠右键菜单随时切换）
+                    </div>
+                  </div>
+                </label>
+
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-800 bg-slate-950/70 cursor-pointer hover:border-slate-700 transition">
                   <input
                     type="checkbox"
                     checked={localSettings.trayCarouselEnabled}
@@ -799,11 +821,9 @@ export const Live2DManagerModal: React.FC<Live2DManagerModalProps> = ({
                     className="mt-1 accent-cyan-500"
                   />
                   <div>
-                    <div className="text-sm font-medium text-white">
-                      开启顶部状态栏（Menu Bar）预览轮播
-                    </div>
-                    <div className="text-xs text-slate-400 mt-0.5">
-                      在 macOS 顶部状态栏图标旁 & 主界面顶部栏同步轮播余量/用量，右键托盘可快速切换
+                    <div className="text-xs font-medium text-white">顶部状态栏预览轮播</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      在 macOS 顶部状态栏 & 主界面顶部栏同步轮播，右键托盘可快速切换
                     </div>
                   </div>
                 </label>

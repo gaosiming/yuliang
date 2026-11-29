@@ -383,17 +383,33 @@ fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
     state.storage.get_settings()
 }
 
+fn apply_pet_window_geometry(app: &AppHandle, settings: &AppSettings) {
+    if let Some(pet) = app.get_webview_window("pet") {
+        let (w, h) = match (settings.pet_character_visible, settings.pet_carousel_enabled) {
+            (true, true) => (272.0, 258.0),
+            (true, false) => (220.0, 196.0),
+            (false, true) => (272.0, 86.0),
+            (false, false) => (220.0, 196.0),
+        };
+        let _ = pet.set_size(tauri::LogicalSize::new(w, h));
+    }
+}
+
 #[tauri::command]
 fn update_settings(
     app: AppHandle,
     state: State<'_, AppState>,
-    settings: AppSettings,
+    mut settings: AppSettings,
 ) -> Result<AppSettings, String> {
+    if !settings.pet_character_visible && !settings.pet_carousel_enabled {
+        settings.pet_carousel_enabled = true;
+    }
     state.storage.save_settings(&settings)?;
 
-    // Apply pet window visibility & always-on-top across Win/macOS/Linux
+    // Apply pet window visibility, tight geometry & always-on-top across Win/macOS/Linux
     if let Some(pet) = app.get_webview_window("pet") {
         let _ = pet.set_always_on_top(settings.pet_always_on_top);
+        apply_pet_window_geometry(&app, &settings);
         if settings.pet_visible {
             let _ = pet.show();
         } else {
@@ -430,6 +446,7 @@ fn accept_user_consent(
     state.storage.save_settings(&settings)?;
 
     if settings.pet_visible {
+        apply_pet_window_geometry(&app, &settings);
         if let Some(pet) = app.get_webview_window("pet") {
             let _ = pet.show();
         }
@@ -452,6 +469,7 @@ fn toggle_pet_window(app: AppHandle, state: State<'_, AppState>) -> Result<bool,
     state.storage.save_settings(&settings)?;
     if let Some(pet) = app.get_webview_window("pet") {
         if settings.pet_visible {
+            apply_pet_window_geometry(&app, &settings);
             let _ = pet.show();
             let _ = pet.set_focus();
         } else {
@@ -494,6 +512,15 @@ fn show_pet_context_menu(app: AppHandle, state: State<'_, AppState>) -> Result<(
         MenuItem::with_id(&app, "pet_refresh_now", "立即刷新所有额度", true, None::<&str>)
             .map_err(|e| e.to_string())?;
     let sep1 = PredefinedMenuItem::separator(&app).map_err(|e| e.to_string())?;
+    let toggle_character = CheckMenuItem::with_id(
+        &app,
+        "pet_toggle_character",
+        "显示桌宠形象（取消则仅显轮播窗）",
+        true,
+        settings.pet_character_visible,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
     let toggle_carousel = CheckMenuItem::with_id(
         &app,
         "pet_toggle_carousel",
@@ -507,7 +534,7 @@ fn show_pet_context_menu(app: AppHandle, state: State<'_, AppState>) -> Result<(
         &app,
         "pet_next_carousel",
         "切换下一条额度",
-        settings.pet_carousel_enabled,
+        settings.pet_carousel_enabled || !settings.pet_character_visible,
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
@@ -532,7 +559,7 @@ fn show_pet_context_menu(app: AppHandle, state: State<'_, AppState>) -> Result<(
     let toggle_always_on_top = CheckMenuItem::with_id(
         &app,
         "pet_toggle_always_on_top",
-        "桌宠始终置顶",
+        "悬浮窗始终置顶",
         true,
         settings.pet_always_on_top,
         None::<&str>,
@@ -540,7 +567,7 @@ fn show_pet_context_menu(app: AppHandle, state: State<'_, AppState>) -> Result<(
     .map_err(|e| e.to_string())?;
     let sep3 = PredefinedMenuItem::separator(&app).map_err(|e| e.to_string())?;
     let hide_pet =
-        MenuItem::with_id(&app, "pet_hide", "隐藏悬浮桌宠", true, None::<&str>)
+        MenuItem::with_id(&app, "pet_hide", "隐藏整个悬浮窗", true, None::<&str>)
             .map_err(|e| e.to_string())?;
 
     let menu = Menu::with_items(
@@ -549,6 +576,7 @@ fn show_pet_context_menu(app: AppHandle, state: State<'_, AppState>) -> Result<(
             &open_dashboard,
             &refresh_now,
             &sep1,
+            &toggle_character,
             &toggle_carousel,
             &next_carousel,
             &config_carousel,
@@ -1329,6 +1357,7 @@ pub fn run() {
             let settings = storage.get_settings().unwrap_or_default();
 
             // Respect persisted pet window settings on startup (keep hidden until first-launch consent accepted)
+            apply_pet_window_geometry(app.handle(), &settings);
             if let Some(pet) = app.get_webview_window("pet") {
                 let _ = pet.set_always_on_top(settings.pet_always_on_top);
                 if !settings.pet_visible || !settings.consent_accepted {
@@ -1451,11 +1480,29 @@ pub fn run() {
                     });
                 }
             }
+            "pet_toggle_character" => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    if let Ok(mut s) = state.storage.get_settings() {
+                        s.pet_character_visible = !s.pet_character_visible;
+                        if !s.pet_character_visible {
+                            s.pet_carousel_enabled = true;
+                        }
+                        let _ = state.storage.save_settings(&s);
+                        apply_pet_window_geometry(app, &s);
+                        let _ = app.emit("settings://updated", &s);
+                        state.bridge_hub.publish("settings-updated", &s);
+                    }
+                }
+            }
             "pet_toggle_carousel" => {
                 if let Some(state) = app.try_state::<AppState>() {
                     if let Ok(mut s) = state.storage.get_settings() {
                         s.pet_carousel_enabled = !s.pet_carousel_enabled;
+                        if !s.pet_carousel_enabled && !s.pet_character_visible {
+                            s.pet_character_visible = true;
+                        }
                         let _ = state.storage.save_settings(&s);
+                        apply_pet_window_geometry(app, &s);
                         let _ = app.emit("settings://updated", &s);
                         state.bridge_hub.publish("settings-updated", &s);
                     }

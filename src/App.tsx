@@ -96,6 +96,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   petCarouselAccountIds: [],
   petCarouselIntervalSeconds: 4,
   quotaDisplayMode: "remaining",
+  petCharacterVisible: true,
 };
 
 export const App: React.FC = () => {

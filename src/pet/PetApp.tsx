@@ -156,6 +156,7 @@ export const PetApp: React.FC = () => {
   }, []);
 
   // Build ordered rotating quota list based on user's carousel configuration ("all" vs "custom")
+  const characterVisible = settings ? settings.petCharacterVisible !== false : true;
   const carouselEnabled = settings ? settings.petCarouselEnabled : true;
   const carouselMode = settings?.petCarouselMode || "all";
   const quotaDisplayMode: QuotaDisplayMode =
@@ -213,7 +214,12 @@ export const PetApp: React.FC = () => {
   // skipping when the active model is a generated Custom Asset Pet Pack.
   useEffect(() => {
     setLive2dLoaded(false);
-    if (!activeModel || activeModel.cubismVersion === "custom_pack" || !canvasHostRef.current) {
+    if (
+      !characterVisible ||
+      !activeModel ||
+      activeModel.cubismVersion === "custom_pack" ||
+      !canvasHostRef.current
+    ) {
       return;
     }
 
@@ -257,7 +263,7 @@ export const PetApp: React.FC = () => {
       cancelled = true;
       if (app) app.destroy(true);
     };
-  }, [activeModel]);
+  }, [activeModel, characterVisible]);
 
   const handleMouseEnterInteractive = () => {
     if (isTauriRuntime()) {
@@ -267,6 +273,7 @@ export const PetApp: React.FC = () => {
 
   const handleStartDrag = async (e: React.MouseEvent) => {
     if (e.button !== 0) return;
+    if ((e.target as HTMLElement | null)?.closest("button")) return;
     if (isTauriRuntime()) {
       try {
         await getCurrentWindow().startDragging();
@@ -298,61 +305,62 @@ export const PetApp: React.FC = () => {
   };
 
   const effectiveMood: PetMood = activeAlert?.mood || petState.mood;
-  const showBottomArea =
-    carouselEnabled &&
-    (Boolean(currentCarouselAccount) || (carouselMode === "custom" && accounts.length > 0));
+  const showCarouselArea = carouselEnabled || !characterVisible;
 
   return (
     <div
       onContextMenu={handleContextMenu}
-      className={`w-[280px] h-[340px] bg-transparent flex flex-col items-center px-2 relative ${
-        showBottomArea ? "justify-end pb-2" : "justify-center"
+      className={`w-screen h-screen bg-transparent flex flex-col items-center px-1.5 overflow-hidden relative ${
+        characterVisible ? "justify-start" : "justify-center"
       }`}
     >
-      {/* Interactive Live2D / Custom Asset Pack / Mascot Body */}
-      <div
-        onMouseEnter={handleMouseEnterInteractive}
-        onMouseDown={handleStartDrag}
-        onDoubleClick={handleOpenDashboard}
-        onWheel={handleTickerWheel}
-        onContextMenu={handleContextMenu}
-        className={`relative w-[224px] h-[204px] flex items-center justify-center overflow-visible cursor-grab active:cursor-grabbing shrink-0 ${
-          showBottomArea ? "-mb-3" : ""
-        }`}
-        title="左键拖拽 · 双击打开总览 · 滚轮切换额度 · 右键打开菜单"
-      >
-        {/* Custom Live2D PixiJS Host */}
+      {/* Interactive Live2D / Custom Asset Pack / Mascot Body (hideable for ticker-only mode) */}
+      {characterVisible && (
         <div
-          ref={canvasHostRef}
-          className={`absolute inset-0 flex items-center justify-center ${
-            live2dLoaded ? "opacity-100" : "opacity-0 pointer-events-none"
+          onMouseEnter={handleMouseEnterInteractive}
+          onMouseDown={handleStartDrag}
+          onDoubleClick={handleOpenDashboard}
+          onWheel={handleTickerWheel}
+          onContextMenu={handleContextMenu}
+          className={`relative w-[204px] h-[184px] flex items-center justify-center overflow-visible cursor-grab active:cursor-grabbing shrink-0 ${
+            showCarouselArea ? "-mb-3" : ""
           }`}
-        />
+          title="左键拖拽 · 双击打开总览 · 滚轮切换额度 · 右键打开菜单"
+        >
+          {/* Custom Live2D PixiJS Host */}
+          <div
+            ref={canvasHostRef}
+            className={`absolute inset-0 flex items-center justify-center ${
+              live2dLoaded ? "opacity-100" : "opacity-0 pointer-events-none"
+            }`}
+          />
 
-        {/* Custom Generated Asset Pet Pack Renderer */}
-        {!live2dLoaded && activePack && (
-          <CustomPackRenderer pack={activePack} mood={effectiveMood} />
-        )}
+          {/* Custom Generated Asset Pet Pack Renderer */}
+          {!live2dLoaded && activePack && (
+            <CustomPackRenderer pack={activePack} mood={effectiveMood} />
+          )}
 
-        {/* Built-in Interactive Mascot LiangBao (粮宝 · 囤 Token 小仓鼠) */}
-        {!live2dLoaded && !activePack && (
-          <YuLiangMascot mood={effectiveMood} sizeClass="w-[208px] h-[202px]" />
-        )}
-      </div>
+          {/* Built-in Interactive Mascot LiangBao (粮宝 · 囤 Token 小仓鼠) */}
+          {!live2dLoaded && !activePack && (
+            <YuLiangMascot mood={effectiveMood} sizeClass="w-[196px] h-[184px]" />
+          )}
+        </div>
+      )}
 
-      {/* Optional Bottom Quota Carousel Area (toggleable via right-click context menu) */}
-      {carouselEnabled && currentCarouselAccount ? (
+      {/* Optional Bottom Quota Carousel Area (can also run standalone without mascot) */}
+      {showCarouselArea && currentCarouselAccount ? (
         <div
           onMouseEnter={() => {
             setTickerHovered(true);
             handleMouseEnterInteractive();
           }}
           onMouseLeave={() => setTickerHovered(false)}
+          onMouseDown={handleStartDrag}
           onWheel={handleTickerWheel}
           onContextMenu={handleContextMenu}
           onDoubleClick={handleOpenDashboard}
-          className="relative z-10 w-[260px] rounded-2xl bg-slate-900/92 border border-slate-700/80 backdrop-blur-md shadow-xl px-2.5 py-1.5 pointer-events-auto select-none"
-          title="滚轮切换账号 · 双击打开总览 · 右键隐藏或设置"
+          className="relative z-10 w-[260px] rounded-2xl bg-slate-900/92 border border-slate-700/80 backdrop-blur-md shadow-xl px-2.5 py-1.5 pointer-events-auto select-none cursor-grab active:cursor-grabbing"
+          title="左键拖拽 · 滚轮切换账号 · 双击打开总览 · 右键菜单"
         >
           <div
             key={`${currentCarouselAccount.id}-${normalizedCarouselIndex}`}
@@ -502,15 +510,24 @@ export const PetApp: React.FC = () => {
             </div>
           </div>
         </div>
-      ) : carouselEnabled && carouselMode === "custom" && accounts.length > 0 ? (
-        <button
-          type="button"
-          onClick={handleOpenCarouselConfig}
+      ) : showCarouselArea && (!characterVisible || (carouselMode === "custom" && accounts.length > 0)) ? (
+        <div
+          onMouseDown={handleStartDrag}
+          onDoubleClick={handleOpenDashboard}
           onContextMenu={handleContextMenu}
-          className="relative z-10 px-2.5 py-1 rounded-full bg-slate-900/90 border border-slate-700/80 shadow-lg text-[10px] text-slate-200 hover:border-cyan-500/60 transition pointer-events-auto"
+          className="relative z-10 w-[260px] rounded-2xl bg-slate-900/92 border border-slate-700/80 backdrop-blur-md shadow-xl px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-slate-200 pointer-events-auto cursor-grab active:cursor-grabbing"
         >
-          未选轮播账号 · 点击配置
-        </button>
+          <span className="truncate">
+            {accounts.length === 0 ? "余粮 · 暂无账号，双击扫描" : "未选轮播账号"}
+          </span>
+          <button
+            type="button"
+            onClick={accounts.length === 0 ? handleOpenDashboard : handleOpenCarouselConfig}
+            className="px-2 py-0.5 rounded-lg bg-cyan-600/80 hover:bg-cyan-500 text-[10px] text-white shrink-0"
+          >
+            {accounts.length === 0 ? "打开总览" : "去配置"}
+          </button>
+        </div>
       ) : null}
     </div>
   );
