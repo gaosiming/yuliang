@@ -3,14 +3,18 @@ import type {
   AccountRecord,
   AppSettings,
   AuthorizedBridgeApp,
+  CapturedEventLog,
   CreateAccountInput,
   CreateBridgeAppInput,
   CustomPetPackManifest,
   DashboardSummary,
   DiscoveredAccount,
+  EventCaptureRule,
   GeneratePetPackInput,
   IssuedBridgeAppToken,
   Live2DModelInfo,
+  LocalTrustInfo,
+  PendingPairingRequest,
   PetBroadcastMessage,
   PetStatePayload,
   ProviderSpec,
@@ -18,6 +22,7 @@ import type {
   RespondBroadcastInput,
   ScanOptions,
   ScanReport,
+  WatchedAccountSource,
 } from "./types";
 
 export function isTauriRuntime(): boolean {
@@ -81,6 +86,28 @@ export const api = {
     invoke<PetBroadcastMessage | null>("respond_pet_broadcast", { input }),
   respondPairingRequest: (pairId: string, approved: boolean) =>
     invoke<AuthorizedBridgeApp | null>("respond_pairing_request", { pairId, approved }),
+  getLocalTrustInfo: () => invoke<LocalTrustInfo>("get_local_trust_info"),
+  rotateLocalTrustSecret: () => invoke<LocalTrustInfo>("rotate_local_trust_secret"),
+  listPendingPairings: () => invoke<PendingPairingRequest[]>("list_pending_pairings"),
+  listEventCaptureRules: () => invoke<EventCaptureRule[]>("list_event_capture_rules"),
+  saveEventCaptureRules: (rules: EventCaptureRule[]) =>
+    invoke<EventCaptureRule[]>("save_event_capture_rules", { rules }),
+  listWatchedAccountSources: () =>
+    invoke<WatchedAccountSource[]>("list_watched_account_sources"),
+  listCapturedEvents: () => invoke<CapturedEventLog[]>("list_captured_events"),
+  clearCapturedEvents: () => invoke<void>("clear_captured_events"),
+  triggerTestCaptureEvent: (params: {
+    ruleId?: string | null;
+    accountId?: string | null;
+    eventKind?: string | null;
+    detail?: string | null;
+  }) =>
+    invoke<CapturedEventLog>("trigger_test_capture_event", {
+      ruleId: params.ruleId ?? null,
+      accountId: params.accountId ?? null,
+      eventKind: params.eventKind ?? null,
+      detail: params.detail ?? null,
+    }),
 };
 
 export function formatCountdown(isoDate: string | null, nowMs: number): string {

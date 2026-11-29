@@ -8,7 +8,8 @@ use chrono::Utc;
 use rusqlite::{params, Connection};
 use sha2::{Digest, Sha256};
 
-use crate::broadcast::AuthorizedBridgeApp;
+use crate::broadcast::{generate_local_trust_secret, AuthorizedBridgeApp};
+use crate::event_capture::{default_event_capture_rules, EventCaptureRule};
 use crate::models::{
     AccountRecord, AppSettings, CustomProbeConfig, HealthStatus, Live2DModelInfo, ProviderCategory,
     QuotaMode, ResetPolicy, SnapshotHistoryPoint, SyncMode,
@@ -673,6 +674,78 @@ impl AppStorage {
                 params![app_id, now],
             );
         }
+    }
+
+    pub fn get_or_init_local_trust_secret(&self) -> Result<String, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let existing: Result<String, _> = conn.query_row(
+            "SELECT value_json FROM settings WHERE key = 'local_trust_secret'",
+            [],
+            |r| r.get(0),
+        );
+        if let Ok(raw) = existing {
+            if let Ok(secret) = serde_json::from_str::<String>(&raw) {
+                if secret.len() >= 16 {
+                    return Ok(secret);
+                }
+            }
+        }
+        let secret = generate_local_trust_secret();
+        let json = serde_json::to_string(&secret).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO settings (key, value_json) VALUES ('local_trust_secret', ?1)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            params![json],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(secret)
+    }
+
+    pub fn rotate_local_trust_secret(&self) -> Result<String, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let secret = generate_local_trust_secret();
+        let json = serde_json::to_string(&secret).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO settings (key, value_json) VALUES ('local_trust_secret', ?1)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            params![json],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(secret)
+    }
+
+    pub fn get_event_capture_rules(&self) -> Result<Vec<EventCaptureRule>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let existing: Result<String, _> = conn.query_row(
+            "SELECT value_json FROM settings WHERE key = 'event_capture_rules'",
+            [],
+            |r| r.get(0),
+        );
+        match existing {
+            Ok(raw) => serde_json::from_str(&raw).or_else(|_| Ok(default_event_capture_rules())),
+            Err(_) => {
+                let defaults = default_event_capture_rules();
+                let json = serde_json::to_string(&defaults).map_err(|e| e.to_string())?;
+                let _ = conn.execute(
+                    "INSERT INTO settings (key, value_json) VALUES ('event_capture_rules', ?1)
+                     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+                    params![json],
+                );
+                Ok(defaults)
+            }
+        }
+    }
+
+    pub fn save_event_capture_rules(&self, rules: &[EventCaptureRule]) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let json = serde_json::to_string(rules).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO settings (key, value_json) VALUES ('event_capture_rules', ?1)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            params![json],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
     }
 }
 

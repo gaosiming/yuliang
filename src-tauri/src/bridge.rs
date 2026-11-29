@@ -10,9 +10,12 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 use crate::broadcast::{
-    build_validated_broadcast, verify_token_against_apps, BroadcastBroker,
+    build_validated_broadcast, constant_time_eq, generate_bridge_token, hash_bridge_token,
+    normalize_allowed_apps, normalize_allowed_schemes, preview_bridge_token, sanitize_app_id,
+    sanitize_single_line, verify_token_against_apps, AuthorizedBridgeApp, BroadcastBroker,
     BroadcastValidationError, PairingRequestInput, PetBroadcastRequest, PetBroadcastResult,
 };
+use crate::event_capture::{CapturedSignal, EventCaptureEngine};
 use crate::models::{
     AccountRecord, AppSettings, PetAlertEvent, PetMood, QuotaMode, SyncMode,
 };
@@ -253,6 +256,7 @@ pub fn spawn_embed_bridge(
     storage: Arc<AppStorage>,
     hub: EmbedBridgeHub,
     broker: BroadcastBroker,
+    event_capture: EventCaptureEngine,
     port: u16,
 ) {
     tauri::async_runtime::spawn(async move {
@@ -269,8 +273,9 @@ pub fn spawn_embed_bridge(
             let storage_c = storage.clone();
             let hub_c = hub.clone();
             let broker_c = broker.clone();
+            let capture_c = event_capture.clone();
             tokio::spawn(async move {
-                let _ = handle_connection(stream, app_c, storage_c, hub_c, broker_c).await;
+                let _ = handle_connection(stream, app_c, storage_c, hub_c, broker_c, capture_c).await;
             });
         }
     });
@@ -376,6 +381,7 @@ async fn handle_connection(
     storage: Arc<AppStorage>,
     hub: EmbedBridgeHub,
     broker: BroadcastBroker,
+    event_capture: EventCaptureEngine,
 ) -> std::io::Result<()> {
     let Some(req) = read_http_request(&mut stream).await? else {
         return Ok(());
@@ -399,7 +405,7 @@ async fn handle_connection(
 
     if method == "OPTIONS" {
         let resp = format!(
-            "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: {cors_origin}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-YuLiang-Token\r\nContent-Length: 0\r\n\r\n"
+            "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: {cors_origin}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-YuLiang-Token, X-YuLiang-Trust\r\nContent-Length: 0\r\n\r\n"
         );
         stream.write_all(resp.as_bytes()).await?;
         return Ok(());
@@ -421,7 +427,9 @@ async fn handle_connection(
                     "interactive-broadcast",
                     "broadcast-auth",
                     "broadcast-feedback",
-                    "broadcast-pairing"
+                    "broadcast-pairing",
+                    "broadcast-silent-trust",
+                    "event-capture"
                 ]
             })
             .to_string();
@@ -492,24 +500,142 @@ async fn handle_connection(
         }
         ("POST", "/api/v1/broadcast/pair") => {
             match serde_json::from_str::<PairingRequestInput>(body_raw.trim()) {
-                Ok(pair_in) => match broker.create_pairing(pair_in) {
-                    Ok(pair) => {
-                        let _ = app.emit("pet://pairing-request", &pair);
+                Ok(pair_in) => {
+                    let settings = storage.get_settings().unwrap_or_default();
+                    let provided_secret = pair_in
+                        .handshake_secret
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            headers
+                                .get("x-yuliang-trust")
+                                .map(|s| s.trim())
+                                .filter(|s| !s.is_empty())
+                        });
+                    let expected_secret = storage.get_or_init_local_trust_secret().ok();
+                    let trust_verified = match (provided_secret, expected_secret.as_deref()) {
+                        (Some(p), Some(e)) => constant_time_eq(p, e),
+                        _ => false,
+                    };
+
+                    if trust_verified && settings.broadcast_pairing_mode == "local_trust_silent" {
+                        let app_id = match sanitize_app_id(&pair_in.app_id) {
+                            Ok(id) => id,
+                            Err(err) => {
+                                write_json(&mut stream, err.status, &cors_origin, &validation_error_json(&err)).await?;
+                                return Ok(());
+                            }
+                        };
+                        let name = sanitize_single_line(&pair_in.name, 40);
+                        if name.is_empty() {
+                            let err = BroadcastValidationError::bad_request("invalid_name", "应用名称不能为空");
+                            write_json(&mut stream, err.status, &cors_origin, &validation_error_json(&err)).await?;
+                            return Ok(());
+                        }
+                        let existing = storage
+                            .list_bridge_apps()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .find(|a| a.app_id == app_id);
+                        if let Some(ref ex) = existing {
+                            if !ex.enabled {
+                                let err = BroadcastValidationError::forbidden(
+                                    "app_disabled",
+                                    format!("应用「{}」已被用户暂停授权，无法静默签发 Token", ex.name),
+                                );
+                                write_json(&mut stream, err.status, &cors_origin, &validation_error_json(&err)).await?;
+                                return Ok(());
+                            }
+                        }
+
+                        let mut schemes = normalize_allowed_schemes(&pair_in.requested_schemes);
+                        if schemes.is_empty() {
+                            schemes.push("https".to_string());
+                        }
+                        let mut apps_allow = normalize_allowed_apps(&pair_in.requested_apps);
+                        if let Some(ref ex) = existing {
+                            // Preserve existing allowlists if client did not specify custom ones
+                            if pair_in.requested_schemes.is_empty() && !ex.allowed_schemes.is_empty() {
+                                schemes = ex.allowed_schemes.clone();
+                            }
+                            if pair_in.requested_apps.is_empty() && !ex.allowed_apps.is_empty() {
+                                apps_allow = ex.allowed_apps.clone();
+                            }
+                        }
+
+                        let token = generate_bridge_token();
+                        let record = AuthorizedBridgeApp {
+                            app_id: app_id.clone(),
+                            name,
+                            token_hash: hash_bridge_token(&token),
+                            token_preview: preview_bridge_token(&token),
+                            enabled: true,
+                            allowed_schemes: schemes,
+                            allowed_apps: apps_allow,
+                            max_per_minute: existing.as_ref().map(|e| e.max_per_minute).unwrap_or(20),
+                            created_at: existing
+                                .as_ref()
+                                .map(|e| e.created_at.clone())
+                                .unwrap_or_else(|| Utc::now().to_rfc3339()),
+                            last_used_at: Some(Utc::now().to_rfc3339()),
+                        };
+                        if let Err(e) = storage.upsert_bridge_app(&record) {
+                            let body = serde_json::json!({
+                                "ok": false,
+                                "error": "storage_error",
+                                "message": e,
+                            })
+                            .to_string();
+                            write_json(&mut stream, 500, &cors_origin, &body).await?;
+                            return Ok(());
+                        }
+                        let _ = app.emit(
+                            "pet://pairing-resolved",
+                            serde_json::json!({ "pairId": "silent-local-trust", "approved": true, "silent": true, "app": &record }),
+                        );
                         let body = serde_json::json!({
                             "ok": true,
-                            "pairId": pair.pair_id,
-                            "status": pair.status,
-                            "pollUrl": format!("/api/v1/broadcast/pair/{}", pair.pair_id),
-                            "message": "配对请求已推送到余粮桌宠，请等待用户在桌面确认批准"
+                            "status": "approved",
+                            "silent": true,
+                            "appId": app_id,
+                            "token": token,
+                            "app": record,
+                            "message": "已通过本机 0600 信任密钥完成无打扰静默签发，客户端保存此 Token 即可复用"
                         })
                         .to_string();
-                        write_json(&mut stream, 202, &cors_origin, &body).await?;
+                        write_json(&mut stream, 200, &cors_origin, &body).await?;
+                    } else {
+                        match broker.create_pairing(pair_in) {
+                            Ok(pair) => {
+                                let _ = app.emit("pet://pairing-queued", &pair);
+                                let popped = settings.broadcast_pairing_mode == "pet_prompt";
+                                if popped {
+                                    let _ = app.emit("pet://pairing-request", &pair);
+                                }
+                                let hint = if popped {
+                                    "配对请求已推送到余粮桌宠，请等待用户在桌面确认批准"
+                                } else {
+                                    "未携带本机 0600 信任密钥，已静默进入余粮主面板待审批队列（不弹出桌面打扰）"
+                                };
+                                let body = serde_json::json!({
+                                    "ok": true,
+                                    "pairId": pair.pair_id,
+                                    "status": pair.status,
+                                    "silent": false,
+                                    "pollUrl": format!("/api/v1/broadcast/pair/{}", pair.pair_id),
+                                    "message": hint
+                                })
+                                .to_string();
+                                write_json(&mut stream, 202, &cors_origin, &body).await?;
+                            }
+                            Err(err) => {
+                                write_json(&mut stream, err.status, &cors_origin, &validation_error_json(&err))
+                                    .await?;
+                            }
+                        }
                     }
-                    Err(err) => {
-                        write_json(&mut stream, err.status, &cors_origin, &validation_error_json(&err))
-                            .await?;
-                    }
-                },
+                }
                 Err(_) => {
                     write_json(
                         &mut stream,
@@ -756,36 +882,68 @@ async fn handle_connection(
         ("POST", "/api/v1/external-event") => {
             match serde_json::from_str::<ExternalEventInput>(body_raw.trim()) {
                 Ok(evt_in) => {
-                    let mood = match evt_in.mood.as_deref() {
-                        Some("alert") => PetMood::Alert,
-                        Some("sleepy") => PetMood::Sleepy,
-                        Some("celebrate") => PetMood::Celebrate,
-                        Some("offline") => PetMood::Offline,
-                        Some("normal") => PetMood::Normal,
-                        _ => match evt_in.event_type.as_deref() {
-                            Some("agent.rate_limited") | Some("agent.failed") => PetMood::Alert,
-                            Some("task.completed") => PetMood::Celebrate,
-                            Some("approval.required") | Some("user.input.required") => PetMood::Sleepy,
-                            _ => PetMood::Happy,
-                        },
+                    let source_label = evt_in
+                        .source
+                        .clone()
+                        .unwrap_or_else(|| "外部工作台".to_string());
+                    let event_kind = evt_in
+                        .event_type
+                        .clone()
+                        .unwrap_or_else(|| "external_event".to_string());
+
+                    let settings = storage.get_settings().unwrap_or_default();
+                    let rules = storage.get_event_capture_rules().unwrap_or_default();
+                    let webhook_signal = CapturedSignal {
+                        source_kind: "webhook".to_string(),
+                        provider_id: source_label.to_lowercase(),
+                        account_id: evt_in.source.clone(),
+                        account_label: source_label.clone(),
+                        event_kind: event_kind.clone(),
+                        detail: format!("{} — {}", evt_in.title, evt_in.message),
+                        matched_rule_id: None,
+                        suggested_app_target: None,
                     };
-                    let alert = PetAlertEvent {
-                        id: Uuid::new_v4().to_string(),
-                        account_id: evt_in
-                            .source
-                            .clone()
-                            .unwrap_or_else(|| "external".to_string()),
-                        account_label: evt_in.source.unwrap_or_else(|| "外部工作台".to_string()),
-                        kind: evt_in
-                            .event_type
-                            .unwrap_or_else(|| "external_event".to_string()),
-                        title: evt_in.title,
-                        message: evt_in.message,
-                        mood,
-                        created_at: Utc::now().to_rfc3339(),
-                    };
-                    let _ = app.emit("pet://alert", &alert);
-                    hub.publish("alert", &alert);
+                    let captured = event_capture.dispatch_signals(
+                        &app,
+                        &broker,
+                        &hub,
+                        &settings,
+                        &rules,
+                        vec![webhook_signal],
+                    );
+
+                    if captured.is_empty() {
+                        let mood = match evt_in.mood.as_deref() {
+                            Some("alert") => PetMood::Alert,
+                            Some("sleepy") => PetMood::Sleepy,
+                            Some("celebrate") => PetMood::Celebrate,
+                            Some("offline") => PetMood::Offline,
+                            Some("normal") => PetMood::Normal,
+                            _ => match evt_in.event_type.as_deref() {
+                                Some("agent.rate_limited") | Some("agent.failed") => PetMood::Alert,
+                                Some("task.completed") => PetMood::Celebrate,
+                                Some("approval.required") | Some("user.input.required") => {
+                                    PetMood::Sleepy
+                                }
+                                _ => PetMood::Happy,
+                            },
+                        };
+                        let alert = PetAlertEvent {
+                            id: Uuid::new_v4().to_string(),
+                            account_id: evt_in
+                                .source
+                                .clone()
+                                .unwrap_or_else(|| "external".to_string()),
+                            account_label: source_label,
+                            kind: event_kind,
+                            title: evt_in.title,
+                            message: evt_in.message,
+                            mood,
+                            created_at: Utc::now().to_rfc3339(),
+                        };
+                        let _ = app.emit("pet://alert", &alert);
+                        hub.publish("alert", &alert);
+                    }
                     write_json(&mut stream, 200, &cors_origin, r#"{"ok":true}"#).await?;
                 }
                 Err(_) => {

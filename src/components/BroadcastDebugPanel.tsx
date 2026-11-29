@@ -18,6 +18,8 @@ import { api, isTauriRuntime } from "../api";
 import { PET_ACTIONS, PET_MOODS, type PetActionId } from "./petMotion";
 import type {
   AuthorizedBridgeApp,
+  LocalTrustInfo,
+  PendingPairingRequest,
   PetBroadcastMessage,
   PetBroadcastNextAction,
   PetBroadcastOption,
@@ -34,6 +36,8 @@ export const BroadcastDebugPanel: React.FC<BroadcastDebugPanelProps> = ({
 }) => {
   const [port, setPort] = useState(bridgePort);
   const [apps, setApps] = useState<AuthorizedBridgeApp[]>([]);
+  const [localTrust, setLocalTrust] = useState<LocalTrustInfo | null>(null);
+  const [pendingPairings, setPendingPairings] = useState<PendingPairingRequest[]>([]);
   const [bearerToken, setBearerToken] = useState("");
   const [lastIssuedToken, setLastIssuedToken] = useState<{
     appId: string;
@@ -111,12 +115,16 @@ export const BroadcastDebugPanel: React.FC<BroadcastDebugPanelProps> = ({
   const refreshAppsAndHistory = async () => {
     if (!isTauriRuntime()) return;
     try {
-      const [appList, history] = await Promise.all([
+      const [appList, history, trust, pending] = await Promise.all([
         api.listBridgeApps(),
         api.listRecentBroadcasts(),
+        api.getLocalTrustInfo(),
+        api.listPendingPairings(),
       ]);
       setApps(appList);
       setRecentBroadcasts(history);
+      setLocalTrust(trust);
+      setPendingPairings(pending);
     } catch {
       // ignore outside Tauri
     }
@@ -144,6 +152,9 @@ export const BroadcastDebugPanel: React.FC<BroadcastDebugPanelProps> = ({
               ...prev.filter((r) => r.broadcastId !== e.payload.result!.broadcastId),
             ]);
           }
+        }),
+        listen("pet://pairing-queued", () => {
+          refreshAppsAndHistory();
         }),
         listen("pet://pairing-resolved", () => {
           refreshAppsAndHistory();
@@ -495,9 +506,13 @@ export const BroadcastDebugPanel: React.FC<BroadcastDebugPanelProps> = ({
         return;
       }
       const pairId = json.pairId as string;
-      setPairingStatus("已推送到桌面桌宠！请在桌面气泡点击「批准并签发 Token」...");
+      setPairingStatus(
+        json.message ||
+          "已提交外部配对请求（若为静默模式，可直接在下方「待审批队列」一键批准，不打扰桌面）"
+      );
+      refreshAppsAndHistory();
 
-      // Poll every 1.2s up to 40s for human approval on desktop pet
+      // Poll every 1.2s up to 40s for approval
       for (let attempt = 0; attempt < 34; attempt++) {
         await new Promise((r) => setTimeout(r, 1200));
         const pollRes = await fetch(`${baseUrl}/api/v1/broadcast/pair/${pairId}`);
@@ -511,7 +526,7 @@ export const BroadcastDebugPanel: React.FC<BroadcastDebugPanelProps> = ({
               token: pollJson.token,
             });
           }
-          setPairingStatus("✅ 用户已批准！一次性 Token 已自动接收并填入发包器");
+          setPairingStatus("✅ 已批准！一次性 Token 已自动接收并填入发包器");
           setHttpLog({
             status: 200,
             label: "配对成功 (GET /api/v1/broadcast/pair/<id>)",
@@ -522,12 +537,65 @@ export const BroadcastDebugPanel: React.FC<BroadcastDebugPanelProps> = ({
         }
         if (pollJson.status === "rejected" || pollJson.status === "expired") {
           setPairingStatus(`配对结束：${pollJson.status}`);
+          refreshAppsAndHistory();
           return;
         }
       }
       setPairingStatus("配对等待超时");
     } catch (err) {
       setPairingStatus(`配对请求异常：${String(err)}`);
+    }
+  };
+
+  const handleSimulateSilentTrustHandshake = async () => {
+    const secret = localTrust?.handshakeSecret;
+    if (!secret) {
+      flashToast("请先在桌面端主面板内嵌调试器中读取本机 0600 信任密钥");
+      return;
+    }
+    setPairingStatus("正在携带本机 0600 信任密钥发起静默握手...");
+    try {
+      const res = await fetch(`${baseUrl}/api/v1/broadcast/pair`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-YuLiang-Trust": secret,
+        },
+        body: JSON.stringify({
+          appId: newAppId.trim() || "termexo",
+          name: newAppName.trim() || "Termexo",
+          handshakeSecret: secret,
+          requestedSchemes: newSchemes
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean),
+          requestedApps: newApps
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean),
+        }),
+      });
+      const json = await res.json();
+      setHttpLog({
+        status: res.status,
+        label: "本机 0600 静默握手 (POST /api/v1/broadcast/pair)",
+        message: json.message || json.error,
+        body: JSON.stringify(json, null, 2),
+      });
+      if (res.ok && json.token) {
+        setBearerToken(json.token);
+        setLastIssuedToken({
+          appId: json.appId,
+          name: json.app?.name || newAppName.trim() || json.appId,
+          token: json.token,
+        });
+        setPairingStatus("✅ 0 弹窗静默握手成功！Token 已自动填入，无需用户确认窗口");
+        refreshAppsAndHistory();
+      } else {
+        setPairingStatus(`静默握手未通过 (${res.status})：${json.message || json.error || ""}`);
+      }
+    } catch (err) {
+      setPairingStatus(`静默握手请求异常：${String(err)}`);
     }
   };
 
@@ -593,19 +661,69 @@ export const BroadcastDebugPanel: React.FC<BroadcastDebugPanelProps> = ({
                 </button>
               </>
             )}
+            {isTauriRuntime() && localTrust && (
+              <button
+                type="button"
+                onClick={handleSimulateSilentTrustHandshake}
+                className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/45 text-xs font-medium text-emerald-200 flex items-center gap-1"
+                title={`模拟同机可信应用读取 ${localTrust.trustFilePath} (0600) 发起 0 弹窗静默握手`}
+              >
+                <KeyRound className="w-3.5 h-3.5" /> 测试 0 弹窗本地握手
+              </button>
+            )}
             <button
               type="button"
               onClick={handleSimulatePairingFlow}
               className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/45 text-xs font-medium text-amber-200 flex items-center gap-1"
-              title="模拟未授权应用调用 /api/v1/broadcast/pair，在桌宠弹出人工确认气泡"
+              title="模拟未携带本机 0600 密钥的外部应用发起配对申请"
             >
-              <ShieldCheck className="w-3.5 h-3.5" /> 模拟外部配对审批
+              <ShieldCheck className="w-3.5 h-3.5" /> 模拟未知来源配对
             </button>
           </div>
 
           {pairingStatus && (
             <div className="text-[11px] text-amber-200 bg-amber-500/10 border border-amber-400/30 rounded-lg px-2.5 py-1.5">
               {pairingStatus}
+            </div>
+          )}
+
+          {pendingPairings.length > 0 && isTauriRuntime() && (
+            <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-400/35 space-y-1.5">
+              <div className="text-[11px] font-semibold text-amber-200">
+                静默待审批队列 ({pendingPairings.length})
+              </div>
+              {pendingPairings.map((p) => (
+                <div
+                  key={p.pairId}
+                  className="flex items-center justify-between gap-2 text-[11px] bg-slate-950/70 px-2 py-1.5 rounded border border-slate-800"
+                >
+                  <span className="text-slate-200 truncate">
+                    {p.name} <span className="text-slate-500 font-mono">({p.appId})</span>
+                  </span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.respondPairingRequest(p.pairId, true);
+                        refreshAppsAndHistory();
+                      }}
+                      className="px-2 py-0.5 rounded bg-emerald-500 text-slate-950 font-semibold"
+                    >
+                      批准
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.respondPairingRequest(p.pairId, false);
+                        refreshAppsAndHistory();
+                      }}
+                      className="px-2 py-0.5 rounded bg-slate-800 text-slate-300"
+                    >
+                      拒绝
+                    </button>
+                  </div>
+                </div>
+              ))}
             </div>
           )}
 

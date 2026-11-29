@@ -283,6 +283,8 @@ export interface GeneratePetPackInput {
 
 export type QuotaDisplayMode = "remaining" | "used";
 
+export type BroadcastPairingMode = "local_trust_silent" | "manual_badge" | "pet_prompt";
+
 export interface AppSettings {
   offlineMode: boolean;
   refreshIntervalMinutes: number;
@@ -309,6 +311,8 @@ export interface AppSettings {
   petCarouselIntervalSeconds: number;
   quotaDisplayMode: QuotaDisplayMode;
   petCharacterVisible: boolean;
+  broadcastPairingMode?: BroadcastPairingMode;
+  eventCaptureEnabled?: boolean;
 }
 
 export interface DashboardSummary {
@@ -414,4 +418,62 @@ export interface PendingPairingRequest {
   createdAt: string;
   status: "pending" | "approved" | "rejected" | "expired" | string;
 }
+
+export interface LocalTrustInfo {
+  trustFilePath: string;
+  secretPreview: string;
+  handshakeSecret: string;
+  pairingMode: BroadcastPairingMode | string;
+  port: number;
+  baseUrl: string;
+}
+
+export interface EventCaptureRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  sourceKind: "scanned_accounts" | "log_file" | "webhook" | string;
+  providerIds: string[];
+  accountIds: string[];
+  eventKinds: string[];
+  watchPath?: string | null;
+  matchPattern?: string | null;
+  cooldownSeconds: number;
+  mood: PetMood;
+  petAction: string;
+  titleTemplate: string;
+  messageTemplate: string;
+  clickActionKind: "none" | "activate_app" | "open_yuliang" | "open_url" | string;
+  clickActionTarget?: string | null;
+  interactiveBubble: boolean;
+}
+
+export interface CapturedEventLog {
+  id: string;
+  ruleId: string;
+  ruleName: string;
+  sourceKind: string;
+  providerId: string;
+  accountId: string | null;
+  accountLabel: string;
+  eventKind: string;
+  title: string;
+  message: string;
+  mood: PetMood;
+  petAction: string;
+  createdAt: string;
+}
+
+export interface WatchedAccountSource {
+  accountId: string;
+  label: string;
+  providerId: string;
+  providerName: string;
+  enabled: boolean;
+  profileDir: string | null;
+  logWatchActive: boolean;
+  stateWatchActive: boolean;
+  watchSummary: string;
+}
+
 

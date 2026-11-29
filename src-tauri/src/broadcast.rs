@@ -186,6 +186,21 @@ pub struct PairingRequestInput {
     pub requested_apps: Vec<String>,
     #[serde(default)]
     pub reason: Option<String>,
+    /// Optional local same-user trust secret read from `~/.yuliang/bridge-trust.json` (0600)
+    /// for silent zero-popup authorization.
+    #[serde(default)]
+    pub handshake_secret: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalTrustInfo {
+    pub trust_file_path: String,
+    pub secret_preview: String,
+    pub handshake_secret: String,
+    pub pairing_mode: String,
+    pub port: u16,
+    pub base_url: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -487,12 +502,90 @@ impl BroadcastBroker {
         };
         Some((item.status.clone(), item.app_id.clone(), token))
     }
+
+    /// Lists all active pending pairing requests (for quiet in-app approval without desktop popups).
+    pub fn list_pending_pairings(&self) -> Vec<PendingPairingRequest> {
+        let Ok(mut inner) = self.inner.lock() else {
+            return Vec::new();
+        };
+        let now = Instant::now();
+        for item in inner.pairings.values_mut() {
+            if item.status == "pending"
+                && now.duration_since(item.created_instant) > Duration::from_secs(120)
+            {
+                item.status = "expired".to_string();
+            }
+        }
+        let mut pending: Vec<PendingPairingRequest> = inner
+            .pairings
+            .values()
+            .filter(|p| p.status == "pending")
+            .cloned()
+            .collect();
+        pending.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        pending
+    }
 }
 
 pub fn generate_bridge_token() -> String {
     let a = Uuid::new_v4().simple().to_string();
     let b = Uuid::new_v4().simple().to_string();
     format!("ylb_{}{}", &a[..16], &b[..16])
+}
+
+pub fn generate_local_trust_secret() -> String {
+    let a = Uuid::new_v4().simple().to_string();
+    let b = Uuid::new_v4().simple().to_string();
+    format!("ylh_{}{}", &a[..16], &b[..16])
+}
+
+/// Writes the local same-user discovery & handshake secret JSON to `~/.yuliang/bridge-trust.json`
+/// (and mirrors it to `data_dir/bridge-trust.json`) with owner-only `0600` permissions on Unix.
+pub fn write_local_trust_files(
+    data_dir: &std::path::Path,
+    port: u16,
+    handshake_secret: &str,
+    pairing_mode: &str,
+) -> std::path::PathBuf {
+    let payload = serde_json::json!({
+        "version": 1,
+        "port": port,
+        "baseUrl": format!("http://127.0.0.1:{port}"),
+        "handshakeSecret": handshake_secret,
+        "pairingMode": pairing_mode,
+        "updatedAt": Utc::now().to_rfc3339(),
+    });
+    let serialized = serde_json::to_string_pretty(&payload).unwrap_or_default();
+
+    let primary_path = dirs::home_dir()
+        .map(|h| h.join(".yuliang").join("bridge-trust.json"))
+        .unwrap_or_else(|| data_dir.join("bridge-trust.json"));
+
+    let write_restricted = |path: &std::path::Path| {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        if std::fs::write(path, &serialized).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    };
+
+    write_restricted(&primary_path);
+    let mirror = data_dir.join("bridge-trust.json");
+    if mirror != primary_path {
+        write_restricted(&mirror);
+    }
+
+    primary_path
 }
 
 pub fn hash_bridge_token(token: &str) -> String {

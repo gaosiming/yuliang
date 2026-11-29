@@ -1,6 +1,7 @@
 mod antigravity;
 mod bridge;
 mod broadcast;
+mod event_capture;
 mod live2d;
 mod models;
 mod providers;
@@ -28,8 +29,13 @@ use crate::bridge::{spawn_embed_bridge, EmbedBridgeHub};
 use crate::broadcast::{
     execute_safe_next_action, generate_bridge_token, hash_bridge_token, normalize_allowed_apps,
     normalize_allowed_schemes, preview_bridge_token, sanitize_app_id, sanitize_reply_text,
-    sanitize_single_line, AuthorizedBridgeApp, BroadcastBroker, CreateBridgeAppInput,
-    IssuedBridgeAppToken, PetBroadcastMessage, PetBroadcastResult, RespondBroadcastInput,
+    sanitize_single_line, write_local_trust_files, AuthorizedBridgeApp, BroadcastBroker,
+    CreateBridgeAppInput, IssuedBridgeAppToken, LocalTrustInfo, PendingPairingRequest,
+    PetBroadcastMessage, PetBroadcastResult, RespondBroadcastInput,
+};
+use crate::event_capture::{
+    account_signal, build_watched_account_sources, CapturedEventLog, CapturedSignal,
+    EventCaptureEngine, EventCaptureRule, WatchedAccountSource,
 };
 use crate::models::{
     AccountRecord, AppSettings, CreateAccountInput, CustomPetPackManifest, DashboardSummary,
@@ -50,6 +56,7 @@ pub struct AppState {
     pub storage: Arc<AppStorage>,
     pub bridge_hub: EmbedBridgeHub,
     pub broadcast_broker: BroadcastBroker,
+    pub event_capture: EventCaptureEngine,
     pub pet_bubble_extra_height: Arc<AtomicUsize>,
     pub tray_carousel_index: Arc<AtomicUsize>,
     pub tray_carousel_paused: Arc<AtomicBool>,
@@ -641,6 +648,15 @@ fn update_settings(
 
     sync_app_icon_for_pet(&app, &state.storage);
 
+    if let Ok(secret) = state.storage.get_or_init_local_trust_secret() {
+        let _ = write_local_trust_files(
+            state.storage.data_dir(),
+            settings.embed_bridge_port,
+            &secret,
+            &settings.broadcast_pairing_mode,
+        );
+    }
+
     // Apply OS launch-at-login via tauri-plugin-autostart
     let autostart = app.autolaunch();
     if settings.launch_at_login {
@@ -1139,6 +1155,152 @@ fn respond_pairing_request(
     Ok(Some(record))
 }
 
+#[tauri::command]
+fn get_local_trust_info(state: State<'_, AppState>) -> Result<LocalTrustInfo, String> {
+    let settings = state.storage.get_settings().unwrap_or_default();
+    let secret = state.storage.get_or_init_local_trust_secret()?;
+    let path = write_local_trust_files(
+        state.storage.data_dir(),
+        settings.embed_bridge_port,
+        &secret,
+        &settings.broadcast_pairing_mode,
+    );
+    Ok(LocalTrustInfo {
+        trust_file_path: path.to_string_lossy().to_string(),
+        secret_preview: preview_bridge_token(&secret),
+        handshake_secret: secret,
+        pairing_mode: settings.broadcast_pairing_mode,
+        port: settings.embed_bridge_port,
+        base_url: format!("http://127.0.0.1:{}", settings.embed_bridge_port),
+    })
+}
+
+#[tauri::command]
+fn rotate_local_trust_secret(state: State<'_, AppState>) -> Result<LocalTrustInfo, String> {
+    let settings = state.storage.get_settings().unwrap_or_default();
+    let secret = state.storage.rotate_local_trust_secret()?;
+    let path = write_local_trust_files(
+        state.storage.data_dir(),
+        settings.embed_bridge_port,
+        &secret,
+        &settings.broadcast_pairing_mode,
+    );
+    Ok(LocalTrustInfo {
+        trust_file_path: path.to_string_lossy().to_string(),
+        secret_preview: preview_bridge_token(&secret),
+        handshake_secret: secret,
+        pairing_mode: settings.broadcast_pairing_mode,
+        port: settings.embed_bridge_port,
+        base_url: format!("http://127.0.0.1:{}", settings.embed_bridge_port),
+    })
+}
+
+#[tauri::command]
+fn list_pending_pairings(state: State<'_, AppState>) -> Vec<PendingPairingRequest> {
+    state.broadcast_broker.list_pending_pairings()
+}
+
+#[tauri::command]
+fn list_event_capture_rules(state: State<'_, AppState>) -> Result<Vec<EventCaptureRule>, String> {
+    state.storage.get_event_capture_rules()
+}
+
+#[tauri::command]
+fn save_event_capture_rules(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    rules: Vec<EventCaptureRule>,
+) -> Result<Vec<EventCaptureRule>, String> {
+    state.storage.save_event_capture_rules(&rules)?;
+    let _ = app.emit("event-capture://rules-updated", &rules);
+    Ok(rules)
+}
+
+#[tauri::command]
+fn list_watched_account_sources(
+    state: State<'_, AppState>,
+) -> Result<Vec<WatchedAccountSource>, String> {
+    let accounts = state.storage.list_accounts()?;
+    Ok(build_watched_account_sources(&accounts))
+}
+
+#[tauri::command]
+fn list_captured_events(state: State<'_, AppState>) -> Vec<CapturedEventLog> {
+    state.event_capture.list_recent_events()
+}
+
+#[tauri::command]
+fn clear_captured_events(state: State<'_, AppState>) {
+    state.event_capture.clear_history();
+}
+
+#[tauri::command]
+fn trigger_test_capture_event(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    rule_id: Option<String>,
+    account_id: Option<String>,
+    event_kind: Option<String>,
+    detail: Option<String>,
+) -> Result<CapturedEventLog, String> {
+    let rules = state.storage.get_event_capture_rules()?;
+    let accounts = state.storage.list_accounts()?;
+    let target_account = account_id
+        .as_deref()
+        .and_then(|aid| accounts.iter().find(|a| a.id == aid))
+        .or_else(|| accounts.iter().find(|a| a.enabled));
+
+    let kind = event_kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("task.completed")
+        .to_string();
+
+    let rule = rule_id
+        .as_deref()
+        .and_then(|rid| rules.iter().find(|r| r.id == rid))
+        .or_else(|| rules.first())
+        .cloned()
+        .ok_or_else(|| "未找到可用的事件捕捉规则".to_string())?;
+
+    let msg_detail = detail
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| match kind.as_str() {
+            "approval.required" => "检测到本地 Agent 等待你的操作确认，点击气泡可快速切换处理".to_string(),
+            "agent.rate_limited" => "检测到接口返回 429 Rate Limit，建议切换备用账号或等待窗口重置".to_string(),
+            "quota.reset" => "5h / 周周期额度已重置回满，可以继续高效调用".to_string(),
+            "quota.drop" => "短时消耗较快，当前剩余额度已跌破预警线".to_string(),
+            _ => "本轮对话与代码任务已执行完成，点击桌宠气泡即可查看".to_string(),
+        });
+
+    let signal = if let Some(acc) = target_account {
+        account_signal(acc, &kind, msg_detail)
+    } else {
+        CapturedSignal {
+            source_kind: rule.source_kind.clone(),
+            provider_id: "antigravity".to_string(),
+            account_id: None,
+            account_label: "Antigravity (演示)".to_string(),
+            event_kind: kind,
+            detail: msg_detail,
+            matched_rule_id: Some(rule.id.clone()),
+            suggested_app_target: Some("Antigravity".to_string()),
+        }
+    };
+
+    Ok(state.event_capture.fire_test_event(
+        &app,
+        &state.broadcast_broker,
+        &state.bridge_hub,
+        &rule,
+        &signal,
+    ))
+}
+
 // ================= Background Refresh & Tray Sync =================
 
 pub(crate) async fn refresh_all_internal(
@@ -1575,6 +1737,23 @@ fn broadcast_state_updates(app: &AppHandle, storage: &Arc<AppStorage>, reset_ids
         let _ = tray.set_tooltip(Some(tip));
     }
 
+    // Evaluate custom event capture rules for scanned & added LLM account transitions
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(rules) = storage.get_event_capture_rules() {
+            let signals = state
+                .event_capture
+                .evaluate_account_transitions(&accounts, reset_ids);
+            state.event_capture.dispatch_signals(
+                app,
+                &state.broadcast_broker,
+                &state.bridge_hub,
+                &settings,
+                &rules,
+                signals,
+            );
+        }
+    }
+
     // Evaluate alerts & dispatch to Live2D pet bubble, external embed bridge, and OS notifications
     let alerts = evaluate_alerts(storage, &accounts, &settings, reset_ids);
     for alert in alerts {
@@ -1833,13 +2012,25 @@ pub fn run() {
 
             let bridge_hub = EmbedBridgeHub::new();
             let broadcast_broker = BroadcastBroker::new();
+            let event_capture = EventCaptureEngine::new();
             let pet_bubble_extra_height = Arc::new(AtomicUsize::new(0));
+
+            if let Ok(secret) = storage.get_or_init_local_trust_secret() {
+                let _ = write_local_trust_files(
+                    storage.data_dir(),
+                    settings.embed_bridge_port,
+                    &secret,
+                    &settings.broadcast_pairing_mode,
+                );
+            }
+
             if settings.embed_bridge_enabled {
                 spawn_embed_bridge(
                     app.handle().clone(),
                     storage.clone(),
                     bridge_hub.clone(),
                     broadcast_broker.clone(),
+                    event_capture.clone(),
                     settings.embed_bridge_port,
                 );
             }
@@ -1850,12 +2041,53 @@ pub fn run() {
 
             app.manage(AppState {
                 storage: storage.clone(),
-                bridge_hub,
-                broadcast_broker,
+                bridge_hub: bridge_hub.clone(),
+                broadcast_broker: broadcast_broker.clone(),
+                event_capture: event_capture.clone(),
                 pet_bubble_extra_height,
                 tray_carousel_index: tray_carousel_index.clone(),
                 tray_carousel_paused: tray_carousel_paused.clone(),
                 tray_carousel_notify: tray_carousel_notify.clone(),
+            });
+
+            // Background lightweight local event capture watcher (tails newly appended AGY / Claude Code / Codex / custom logs)
+            let cap_handle = app.handle().clone();
+            let cap_storage = storage.clone();
+            let cap_engine = event_capture.clone();
+            let cap_broker = broadcast_broker.clone();
+            let cap_hub = bridge_hub.clone();
+            tauri::async_runtime::spawn(async move {
+                // Initial seed pass so existing historical logs never spam notifications on boot
+                if let (Ok(accounts), Ok(rules)) = (
+                    cap_storage.list_accounts(),
+                    cap_storage.get_event_capture_rules(),
+                ) {
+                    let _ = cap_engine.evaluate_account_transitions(&accounts, &[]);
+                    let _ = cap_engine.poll_local_logs(&accounts, &rules);
+                }
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                    let cur_settings = cap_storage.get_settings().unwrap_or_default();
+                    if !cur_settings.consent_accepted || !cur_settings.event_capture_enabled {
+                        continue;
+                    }
+                    if let (Ok(accounts), Ok(rules)) = (
+                        cap_storage.list_accounts(),
+                        cap_storage.get_event_capture_rules(),
+                    ) {
+                        let signals = cap_engine.poll_local_logs(&accounts, &rules);
+                        if !signals.is_empty() {
+                            cap_engine.dispatch_signals(
+                                &cap_handle,
+                                &cap_broker,
+                                &cap_hub,
+                                &cur_settings,
+                                &rules,
+                                signals,
+                            );
+                        }
+                    }
+                }
             });
 
             // Background top menu bar (macOS status bar / system tray) quota carousel loop
@@ -2076,6 +2308,15 @@ pub fn run() {
             reset_broadcast_rate_limits,
             respond_pet_broadcast,
             respond_pairing_request,
+            get_local_trust_info,
+            rotate_local_trust_secret,
+            list_pending_pairings,
+            list_event_capture_rules,
+            save_event_capture_rules,
+            list_watched_account_sources,
+            list_captured_events,
+            clear_captured_events,
+            trigger_test_capture_event,
         ])
         .run(tauri::generate_context!())
         .expect("error while running YuLiang");

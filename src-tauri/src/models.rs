@@ -443,6 +443,11 @@ pub struct AppSettings {
     pub quota_display_mode: String, // "remaining" | "used"
     #[serde(default = "default_pet_character_visible")]
     pub pet_character_visible: bool,
+    /// "local_trust_silent" (0600 local secret silent handshake) | "manual_badge" (quiet in-app approval) | "pet_prompt" (interactive desktop bubble)
+    #[serde(default = "default_broadcast_pairing_mode")]
+    pub broadcast_pairing_mode: String,
+    #[serde(default = "default_event_capture_enabled")]
+    pub event_capture_enabled: bool,
 }
 
 fn default_bridge_enabled() -> bool {
@@ -477,6 +482,14 @@ fn default_pet_character_visible() -> bool {
     true
 }
 
+fn default_broadcast_pairing_mode() -> String {
+    "local_trust_silent".to_string()
+}
+
+fn default_event_capture_enabled() -> bool {
+    true
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -505,6 +518,8 @@ impl Default for AppSettings {
             pet_carousel_interval_seconds: 4,
             quota_display_mode: "remaining".to_string(),
             pet_character_visible: true,
+            broadcast_pairing_mode: "local_trust_silent".to_string(),
+            event_capture_enabled: true,
         }
     }
 }

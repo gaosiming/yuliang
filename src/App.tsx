@@ -37,6 +37,7 @@ import {
 } from "./api";
 import { AccountModal } from "./components/AccountModal";
 import { ConsentModal } from "./components/ConsentModal";
+import { EventCaptureModal } from "./components/EventCaptureModal";
 import { Live2DManagerModal } from "./components/Live2DManagerModal";
 import { BUILTIN_STARFLEET_ID, resolveBuiltInMascotId } from "./components/petMotion";
 import {
@@ -133,10 +134,22 @@ export const App: React.FC = () => {
   const [cloningAccount, setCloningAccount] = useState<AccountRecord | null>(null);
   const [quickProviderId, setQuickProviderId] = useState<string | undefined>(undefined);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showEventCaptureModal, setShowEventCaptureModal] = useState(false);
+  const [pendingPairingCount, setPendingPairingCount] = useState(0);
   const [showPetDebugModal, setShowPetDebugModal] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<
     "library" | "carousel" | "generator"
   >("library");
+
+  const refreshPendingPairingCount = async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const pending = await api.listPendingPairings();
+      setPendingPairingCount(pending.length);
+    } catch {
+      // ignore
+    }
+  };
 
   const loadAll = async () => {
     if (!isTauriRuntime()) return;
@@ -151,6 +164,7 @@ export const App: React.FC = () => {
     setSummary(sum);
     setSettings(cfg);
     setSettingsLoaded(true);
+    refreshPendingPairingCount();
   };
 
   const handleAcceptConsent = async () => {
@@ -184,6 +198,12 @@ export const App: React.FC = () => {
         listen("ui://open-pet-carousel", () => {
           setSettingsInitialTab("carousel");
           setShowSettingsModal(true);
+        }),
+        listen("pet://pairing-queued", () => {
+          refreshPendingPairingCount();
+        }),
+        listen("pet://pairing-resolved", () => {
+          refreshPendingPairingCount();
         })
       );
     }
@@ -498,6 +518,24 @@ export const App: React.FC = () => {
             >
               <Sparkles className="w-3.5 h-3.5" />
               {settings.petVisible ? "桌宠已开启" : "开启桌宠"}
+            </button>
+
+            <button
+              onClick={() => setShowEventCaptureModal(true)}
+              className={`relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition ${
+                settings.eventCaptureEnabled !== false
+                  ? "border-violet-400/40 bg-violet-500/15 text-violet-200 hover:bg-violet-500/25"
+                  : "border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200"
+              }`}
+              title="自定义事件捕捉、本地大模型账号通知 (AGY/Claude/Codex) 与无打扰授权策略"
+            >
+              <Radar className="w-3.5 h-3.5" />
+              事件捕捉
+              {pendingPairingCount > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 text-[10px] font-bold">
+                  {pendingPairingCount}
+                </span>
+              )}
             </button>
 
             {import.meta.env.DEV && (
@@ -1165,6 +1203,17 @@ export const App: React.FC = () => {
           initialTab={settingsInitialTab}
           onSettingsChange={handleUpdateSettings}
           onClose={() => setShowSettingsModal(false)}
+        />
+      )}
+      {showEventCaptureModal && (
+        <EventCaptureModal
+          settings={settings}
+          accounts={accounts}
+          onSettingsChange={handleUpdateSettings}
+          onClose={() => {
+            setShowEventCaptureModal(false);
+            refreshPendingPairingCount();
+          }}
         />
       )}
       {import.meta.env.DEV && showPetDebugModal && (
