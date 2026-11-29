@@ -26,11 +26,14 @@ import type { PetDebugPreviewPayload } from "../components/PetDebugStudio";
 import {
   BUILTIN_STARFLEET_ID,
   resolveBuiltInMascotId,
+  resolveQuotaEnergyProfile,
   type PetActionId,
+  type QuotaEnergyProfile,
 } from "../components/petMotion";
 import { EdgePeekMascot } from "../components/EdgePeekMascot";
 import { StarfleetMascot } from "../components/StarfleetMascot";
 import { YuLiangMascot } from "../components/YuLiangMascot";
+import { useI18n } from "../i18n";
 import type {
   AccountRecord,
   AppSettings,
@@ -96,6 +99,7 @@ function accountHealthColor(health: AccountRecord["health"]): { dot: string; bar
 }
 
 export const PetApp: React.FC = () => {
+  const { t, locale } = useI18n();
   const [petState, setPetState] = useState<PetStatePayload>(DEFAULT_PET_STATE);
   const [accounts, setAccounts] = useState<AccountRecord[]>([]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -129,6 +133,17 @@ export const PetApp: React.FC = () => {
   const suppressClickUntilRef = useRef(0);
   const activeMascotRef = useRef<"liangbao" | "starfleet">("liangbao");
   const prevDockRef = useRef<PetDockState>({ edge: "none", peeking: false });
+  const tRef = useRef(t);
+  tRef.current = t;
+  const doubleClickIdxRef = useRef(0);
+  const prevQuotaSnapshotRef = useRef<{ lowestPct: number | null; tier: string } | null>(null);
+
+  const quotaProfile = useMemo(
+    () => resolveQuotaEnergyProfile(petState, accounts),
+    [petState, accounts]
+  );
+  const quotaProfileRef = useRef<QuotaEnergyProfile>(quotaProfile);
+  quotaProfileRef.current = quotaProfile;
 
   const showGreetingPill = (text: string, durationMs = 1650) => {
     setPopoutGreeting(text);
@@ -153,6 +168,36 @@ export const PetApp: React.FC = () => {
     broadcastActionTimerRef.current = window.setTimeout(() => {
       setBroadcastPetAction(null);
     }, ms);
+  };
+
+  const formatQuotaReactionPill = (profile: QuotaEnergyProfile): string => {
+    const tr = tRef.current;
+    const pct = profile.lowestPct !== null ? Math.round(profile.lowestPct) : null;
+    const label = profile.lowestLabel || "";
+    if (profile.tier === "offline") return tr("pet.react.offline");
+    if (profile.tier === "recharged") return tr("pet.react.recharged");
+    if (profile.tier === "critical") {
+      if (profile.hasAuthError && label) return tr("pet.react.authError", { label });
+      if (pct !== null && label) return tr("pet.react.critical", { label, pct });
+      return tr("pet.react.lowSimple");
+    }
+    if (profile.tier === "low") {
+      if (pct !== null && label) return tr("pet.react.low", { label, pct });
+      return tr("pet.react.lowSimple");
+    }
+    if (profile.tier === "abundant") {
+      return pct !== null ? tr("pet.react.abundant", { pct }) : tr("pet.react.abundantSimple");
+    }
+    return pct !== null ? tr("pet.react.steady", { pct }) : tr("pet.react.steadySimple");
+  };
+
+  const triggerQuotaAwareInteract = () => {
+    const profile = quotaProfileRef.current;
+    const actions = profile.doubleClickActions;
+    const picked = actions[doubleClickIdxRef.current % actions.length] || "happy_spin";
+    doubleClickIdxRef.current += 1;
+    pulseBroadcastAction(picked, 2000);
+    showGreetingPill(formatQuotaReactionPill(profile), 1850);
   };
 
   const loadPetAndModel = async () => {
@@ -184,6 +229,49 @@ export const PetApp: React.FC = () => {
     }
   };
 
+  // Automatic quota-linked reactions when remaining balance jumps up or drops noticeably
+  useEffect(() => {
+    const prev = prevQuotaSnapshotRef.current;
+    const curr = { lowestPct: quotaProfile.lowestPct, tier: quotaProfile.tier };
+    prevQuotaSnapshotRef.current = curr;
+    if (!prev) return;
+
+    const tr = tRef.current;
+    if (
+      (prev.tier === "low" || prev.tier === "critical") &&
+      (curr.tier === "abundant" || curr.tier === "steady" || curr.tier === "recharged")
+    ) {
+      pulseBroadcastAction("happy_spin", 2200);
+      showGreetingPill(tr("pet.react.recharged"), 1900);
+      return;
+    }
+    if (
+      prev.lowestPct !== null &&
+      curr.lowestPct !== null &&
+      curr.lowestPct - prev.lowestPct >= 15
+    ) {
+      pulseBroadcastAction("boost", 2100);
+      showGreetingPill(tr("pet.react.recharged"), 1900);
+      return;
+    }
+    if (
+      (prev.tier !== "critical" && curr.tier === "critical") ||
+      (prev.tier !== "low" && prev.tier !== "critical" && curr.tier === "low")
+    ) {
+      pulseBroadcastAction(curr.tier === "critical" ? "shield_alert" : "charge", 2400);
+      showGreetingPill(formatQuotaReactionPill(quotaProfile), 2100);
+      return;
+    }
+    if (
+      prev.lowestPct !== null &&
+      curr.lowestPct !== null &&
+      prev.lowestPct - curr.lowestPct >= 8
+    ) {
+      pulseBroadcastAction(curr.lowestPct < 20 ? "shield_alert" : "charge", 2000);
+      showGreetingPill(tr("pet.react.dropped", { pct: Math.round(curr.lowestPct) }), 1800);
+    }
+  }, [quotaProfile.tier, quotaProfile.lowestPct]);
+
   useEffect(() => {
     loadPetAndModel();
     const clock = window.setInterval(() => setNowMs(Date.now()), 30_000);
@@ -202,6 +290,9 @@ export const PetApp: React.FC = () => {
         setSettings(e.payload);
         activeMascotRef.current = resolveBuiltInMascotId(e.payload.activeLive2dModelId);
       }),
+      listen("pet://trigger-interact", () => {
+        triggerQuotaAwareInteract();
+      }),
       listen<PetDockState>("pet://dock-changed", (e) => {
         const prev = prevDockRef.current;
         const next = e.payload;
@@ -211,15 +302,24 @@ export const PetApp: React.FC = () => {
         if (prev.peeking && !next.peeking && next.edge !== "none" && !next.dragging) {
           setPopoutAnimKey((k) => k + 1);
           if (next.triggeredBy === "hover") {
-            pulseBroadcastAction("happy_spin", 1700);
+            const prof = quotaProfileRef.current;
+            const wakeAction =
+              prof.tier === "critical"
+                ? "shield_alert"
+                : prof.tier === "low"
+                ? "charge"
+                : "happy_spin";
+            pulseBroadcastAction(wakeAction, 1700);
             showGreetingPill(
-              activeMascotRef.current === "starfleet" ? "随时待命！⚡" : "来啦！✨",
-              1600
+              activeMascotRef.current === "starfleet"
+                ? tRef.current("pet.window.helloStarfleet")
+                : tRef.current("pet.window.helloLiangbao"),
+              1500
             );
           }
         } else if (next.triggeredBy === "snap" && next.edge !== "none" && !next.peeking) {
           pulseBroadcastAction("wave", 1400);
-          showGreetingPill("已贴边 · 移开鼠标自动躲藏", 1750);
+          showGreetingPill(tRef.current("pet.window.snapped"), 1750);
         }
       }),
       listen<PetAlertEvent>("pet://alert", (e) => {
@@ -330,12 +430,6 @@ export const PetApp: React.FC = () => {
         (((prev + delta) % carouselAccounts.length) + carouselAccounts.length) %
         carouselAccounts.length
     );
-  };
-
-  const handleTickerWheel = (e: React.WheelEvent) => {
-    if (!carouselEnabled || carouselAccounts.length <= 1) return;
-    e.preventDefault();
-    stepCarousel(e.deltaY > 0 ? 1 : -1);
   };
 
   // Attempt to render user-imported Live2D Cubism model when runtime is present,
@@ -521,6 +615,18 @@ export const PetApp: React.FC = () => {
     }
   };
 
+  // Double-click mascot defaults to interactive quota-aware play;
+  // only opens main window if user explicitly configured petDoubleClickAction === "open_dashboard".
+  const handleMascotDoubleClick = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (Date.now() < suppressClickUntilRef.current) return;
+    if (settings?.petDoubleClickAction === "open_dashboard") {
+      handleOpenDashboard();
+      return;
+    }
+    triggerQuotaAwareInteract();
+  };
+
   const handleOpenCarouselConfig = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (isTauriRuntime()) {
@@ -688,13 +794,13 @@ export const PetApp: React.FC = () => {
 
   const previewLabel =
     previewEdge === "left"
-      ? "🧲 松手贴左侧躲藏"
+      ? t("pet.window.previewLeft")
       : previewEdge === "right"
-      ? "🧲 松手贴右侧躲藏"
+      ? t("pet.window.previewRight")
       : previewEdge === "top"
-      ? "🧲 松手贴顶部躲藏"
+      ? t("pet.window.previewTop")
       : previewEdge === "bottom"
-      ? "🧲 松手贴底部躲藏"
+      ? t("pet.window.previewBottom")
       : null;
 
   return (
@@ -940,13 +1046,12 @@ export const PetApp: React.FC = () => {
         <div
           onMouseEnter={handleMouseEnterInteractive}
           onPointerDown={(e) => startPointerDrag(e, 5)}
-          onDoubleClick={handleOpenDashboard}
-          onWheel={handleTickerWheel}
+          onDoubleClick={handleMascotDoubleClick}
           onContextMenu={handleContextMenu}
           className={`relative w-[204px] h-[184px] flex items-center justify-center overflow-visible cursor-grab active:cursor-grabbing shrink-0 ${
             showCarouselArea ? "-mb-3" : ""
           }`}
-          title="单击互动 · 拖拽移动 · 靠近屏幕四边松手吸附 · 双击打开总览 · 右键打开菜单"
+          title={t("pet.window.dragHint")}
         >
           {/* Custom Live2D PixiJS Host */}
           <div
@@ -966,26 +1071,28 @@ export const PetApp: React.FC = () => {
             (effectiveBuiltInMascot === "starfleet" ? (
               <StarfleetMascot
                 mood={effectiveMood}
+                quotaTier={quotaProfile.tier}
                 sizeClass="w-[196px] h-[184px]"
                 interactive
                 autoIdleActions={!debugPreview?.lockAction && !hasInteractiveBubble}
                 action={debugAction}
-                speedScale={debugSpeedScale}
+                speedScale={debugPreview ? debugSpeedScale : quotaProfile.speedScale}
               />
             ) : (
               <YuLiangMascot
                 mood={effectiveMood}
+                quotaTier={quotaProfile.tier}
                 sizeClass="w-[196px] h-[184px]"
                 interactive
                 autoIdleActions={!debugPreview?.lockAction && !hasInteractiveBubble}
                 action={debugAction}
-                speedScale={debugSpeedScale}
+                speedScale={debugPreview ? debugSpeedScale : quotaProfile.speedScale}
               />
             ))}
         </div>
       )}
 
-      {/* Optional Bottom Quota Carousel Area (can also run standalone without mascot) */}
+      {/* Optional Bottom Quota Carousel Area (button-driven switching; no accidental wheel scroll) */}
       {showCarouselArea && currentCarouselAccount ? (
         <div
           onMouseEnter={() => {
@@ -994,11 +1101,9 @@ export const PetApp: React.FC = () => {
           }}
           onMouseLeave={() => setTickerHovered(false)}
           onPointerDown={(e) => startPointerDrag(e, 3)}
-          onWheel={handleTickerWheel}
           onContextMenu={handleContextMenu}
-          onDoubleClick={handleOpenDashboard}
           className="relative z-10 w-[260px] rounded-2xl bg-gradient-to-b from-[#131C31] to-[#080D1A] border border-slate-300/35 shadow-[0_6px_14px_rgba(0,0,0,0.72),0_0_0_1.5px_rgba(2,6,23,0.96),inset_0_1px_0_rgba(255,255,255,0.18)] px-2.5 py-1.5 pointer-events-auto select-none cursor-grab active:cursor-grabbing"
-          title="左键拖拽 · 靠近屏幕四边松手吸附 · 滚轮切换账号 · 双击打开总览 · 右键菜单"
+          title={t("pet.window.dragHint")}
         >
           <div
             key={`${currentCarouselAccount.id}-${normalizedCarouselIndex}`}
@@ -1056,11 +1161,11 @@ export const PetApp: React.FC = () => {
               ) : null;
             })()}
 
-            {/* Row 3: Secondary detail (reset countdown / pool note) + Carousel Controls */}
+            {/* Row 3: Secondary detail (reset countdown / pool note) + Button Carousel Controls */}
             <div className="flex items-center justify-between gap-1 text-[10px] text-slate-300">
               <span className="truncate flex-1">
                 {currentCarouselAccount.nextResetAt
-                  ? `↻ ${formatCountdown(currentCarouselAccount.nextResetAt, nowMs)}`
+                  ? `↻ ${formatCountdown(currentCarouselAccount.nextResetAt, nowMs, locale)}`
                   : currentCarouselAccount.notes
                   ? currentCarouselAccount.notes
                   : currentCarouselAccount.providerName}
@@ -1075,8 +1180,8 @@ export const PetApp: React.FC = () => {
                         e.stopPropagation();
                         stepCarousel(-1);
                       }}
-                      className="p-0.5 rounded hover:bg-slate-800 text-slate-300 hover:text-white"
-                      title="上一个账号"
+                      className="p-1 rounded-md hover:bg-slate-800 text-slate-300 hover:text-white transition"
+                      title={t("overview.carousel.prev")}
                     >
                       <ChevronLeft className="w-3 h-3" />
                     </button>
@@ -1086,8 +1191,12 @@ export const PetApp: React.FC = () => {
                         e.stopPropagation();
                         setCarouselPaused((p) => !p);
                       }}
-                      className="p-0.5 rounded hover:bg-slate-800 text-slate-300 hover:text-cyan-300"
-                      title={carouselPaused ? "继续轮播" : "暂停轮播"}
+                      className="p-1 rounded-md hover:bg-slate-800 text-slate-300 hover:text-cyan-300 transition"
+                      title={
+                        carouselPaused
+                          ? t("overview.carousel.resume")
+                          : t("overview.carousel.pause")
+                      }
                     >
                       {carouselPaused ? (
                         <Play className="w-2.5 h-2.5" />
@@ -1101,8 +1210,8 @@ export const PetApp: React.FC = () => {
                         e.stopPropagation();
                         stepCarousel(1);
                       }}
-                      className="p-0.5 rounded hover:bg-slate-800 text-slate-300 hover:text-white"
-                      title="下一个账号"
+                      className="p-1 rounded-md hover:bg-slate-800 text-slate-300 hover:text-white transition"
+                      title={t("overview.carousel.next")}
                     >
                       <ChevronRight className="w-3 h-3" />
                     </button>
@@ -1139,8 +1248,8 @@ export const PetApp: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleOpenCarouselConfig}
-                  className="p-0.5 rounded hover:bg-slate-800 text-slate-300 hover:text-cyan-300"
-                  title="配置滚动列表"
+                  className="p-1 rounded-md hover:bg-slate-800 text-slate-300 hover:text-cyan-300 transition"
+                  title={t("overview.carousel.config")}
                 >
                   <ListFilter className="w-2.5 h-2.5" />
                 </button>
@@ -1151,19 +1260,18 @@ export const PetApp: React.FC = () => {
       ) : showCarouselArea && (!characterVisible || (carouselMode === "custom" && accounts.length > 0)) ? (
         <div
           onPointerDown={(e) => startPointerDrag(e, 3)}
-          onDoubleClick={handleOpenDashboard}
           onContextMenu={handleContextMenu}
           className="relative z-10 w-[260px] rounded-2xl bg-gradient-to-b from-[#131C31] to-[#080D1A] border border-slate-300/35 shadow-[0_6px_14px_rgba(0,0,0,0.72),0_0_0_1.5px_rgba(2,6,23,0.96),inset_0_1px_0_rgba(255,255,255,0.18)] px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-slate-100 pointer-events-auto cursor-grab active:cursor-grabbing"
         >
           <span className="truncate font-medium">
-            {accounts.length === 0 ? "余粮 · 暂无账号，双击扫描" : "未选轮播账号"}
+            {accounts.length === 0 ? t("pet.window.noAccounts") : t("pet.window.noCarousel")}
           </span>
           <button
             type="button"
             onClick={accounts.length === 0 ? handleOpenDashboard : handleOpenCarouselConfig}
             className="px-2 py-0.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-[10px] font-medium text-white shrink-0"
           >
-            {accounts.length === 0 ? "打开总览" : "去配置"}
+            {accounts.length === 0 ? t("pet.window.open") : t("pet.window.configure")}
           </button>
         </div>
       ) : null}

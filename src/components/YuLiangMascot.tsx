@@ -1,9 +1,10 @@
 import React, { useId } from "react";
 import type { PetMood } from "../types";
-import { usePetMotionRig, type PetActionId } from "./petMotion";
+import { usePetMotionRig, type PetActionId, type QuotaEnergyTier } from "./petMotion";
 
 interface YuLiangMascotProps {
   mood: PetMood;
+  quotaTier?: QuotaEnergyTier;
   sizeClass?: string;
   showAura?: boolean;
   animated?: boolean;
@@ -25,6 +26,7 @@ interface YuLiangMascotProps {
  */
 export const YuLiangMascot: React.FC<YuLiangMascotProps> = ({
   mood,
+  quotaTier,
   sizeClass = "w-36 h-36",
   showAura = true,
   animated = true,
@@ -50,6 +52,7 @@ export const YuLiangMascot: React.FC<YuLiangMascotProps> = ({
   const { containerRef, lookX, lookY, isBlinking, isHovered, activeAction, handlers } =
     usePetMotionRig({
       mood,
+      quotaTier,
       animated,
       interactive,
       autoIdleActions,

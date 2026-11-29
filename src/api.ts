@@ -6,6 +6,7 @@ import type {
   CapturedEventLog,
   CreateAccountInput,
   CreateBridgeAppInput,
+  CustomLocalePack,
   CustomPetPackManifest,
   DashboardSummary,
   DiscoveredAccount,
@@ -146,21 +147,34 @@ export const api = {
     invoke<PetDockState>("set_pet_dock_popout", { poppedOut }),
   setPetDockHold: (held: boolean) => invoke<void>("set_pet_dock_hold", { held }),
   dockPetToEdge: (edge: PetDockEdge) => invoke<PetDockState>("dock_pet_to_edge", { edge }),
+  getSystemLocale: () => invoke<string>("get_system_locale"),
+  listCustomLocales: () => invoke<CustomLocalePack[]>("list_custom_locales"),
+  importCustomLocale: (sourcePath: string) =>
+    invoke<CustomLocalePack>("import_custom_locale", { sourcePath }),
+  deleteCustomLocale: (code: string) => invoke<void>("delete_custom_locale", { code }),
+  exportLocaleTemplate: (targetPath: string, content: string) =>
+    invoke<void>("export_locale_template", { targetPath, content }),
 };
 
-export function formatCountdown(isoDate: string | null, nowMs: number): string {
-  if (!isoDate) return "无周期重置";
+export function formatCountdown(isoDate: string | null, nowMs: number, locale = "zh-CN"): string {
+  const isZh = locale.toLowerCase().startsWith("zh");
+  if (!isoDate) return isZh ? "无" : "None";
   const target = new Date(isoDate).getTime();
-  if (Number.isNaN(target)) return "未知";
+  if (Number.isNaN(target)) return isZh ? "未知" : "Unknown";
   const diffSec = Math.floor((target - nowMs) / 1000);
-  if (diffSec <= 0) return "即将重置";
+  if (diffSec <= 0) return isZh ? "即将重置" : "Resetting";
   const days = Math.floor(diffSec / 86400);
   const hours = Math.floor((diffSec % 86400) / 3600);
   const mins = Math.floor((diffSec % 3600) / 60);
   const secs = diffSec % 60;
-  if (days > 0) return `${days}天 ${hours}时 ${mins}分`;
-  if (hours > 0) return `${hours}时 ${mins}分 ${secs}秒`;
-  return `${mins}分 ${secs}秒`;
+  if (isZh) {
+    if (days > 0) return `${days}天 ${hours}时 ${mins}分`;
+    if (hours > 0) return `${hours}时 ${mins}分 ${secs}秒`;
+    return `${mins}分 ${secs}秒`;
+  }
+  if (days > 0) return `${days}d ${hours}h ${mins}m`;
+  if (hours > 0) return `${hours}h ${mins}m ${secs}s`;
+  return `${mins}m ${secs}s`;
 }
 
 export function formatShortCountdown(isoDate: string | null, nowMs: number): string | null {

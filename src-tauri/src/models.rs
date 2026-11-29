@@ -450,6 +450,12 @@ pub struct AppSettings {
     pub event_capture_enabled: bool,
     #[serde(default = "default_pet_edge_dock_enabled")]
     pub pet_edge_dock_enabled: bool,
+    /// "zh-CN" (default) | "en" | "auto" (follow OS) | custom locale pack code
+    #[serde(default = "default_language")]
+    pub language: String,
+    /// "interact" (default: play with pet) | "open_dashboard"
+    #[serde(default = "default_pet_double_click_action")]
+    pub pet_double_click_action: String,
 }
 
 fn default_bridge_enabled() -> bool {
@@ -496,6 +502,14 @@ fn default_pet_edge_dock_enabled() -> bool {
     true
 }
 
+fn default_language() -> String {
+    "zh-CN".to_string()
+}
+
+fn default_pet_double_click_action() -> String {
+    "interact".to_string()
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -527,6 +541,8 @@ impl Default for AppSettings {
             broadcast_pairing_mode: "local_trust_silent".to_string(),
             event_capture_enabled: true,
             pet_edge_dock_enabled: true,
+            language: "zh-CN".to_string(),
+            pet_double_click_action: "interact".to_string(),
         }
     }
 }

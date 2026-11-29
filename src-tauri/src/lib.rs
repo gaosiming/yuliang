@@ -2,6 +2,7 @@ mod antigravity;
 mod bridge;
 mod broadcast;
 mod event_capture;
+mod i18n;
 mod live2d;
 mod models;
 mod os_notification_proxy;
@@ -19,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use chrono::Utc;
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
@@ -716,6 +717,8 @@ fn update_settings(
         let _ = autostart.disable();
     }
 
+    refresh_tray_menu(&app, &state.storage);
+
     let _ = app.emit("settings://updated", &settings);
     state.bridge_hub.publish("settings-updated", &settings);
     broadcast_state_updates(&app, &state.storage, &[]);
@@ -800,67 +803,67 @@ fn show_pet_context_menu(app: AppHandle, state: State<'_, AppState>) -> Result<(
         .pet_dock
         .hold_popout_for(std::time::Duration::from_secs(5));
     let settings = state.storage.get_settings().unwrap_or_default();
+    let zh = i18n::is_chinese_locale(&settings.language);
 
-    let open_dashboard =
-        MenuItem::with_id(&app, "pet_open_dashboard", "打开余粮总览面板", true, None::<&str>)
-            .map_err(|e| e.to_string())?;
-    let refresh_now =
-        MenuItem::with_id(&app, "pet_refresh_now", "立即刷新所有额度", true, None::<&str>)
-            .map_err(|e| e.to_string())?;
-    let sep1 = PredefinedMenuItem::separator(&app).map_err(|e| e.to_string())?;
-    let toggle_character = CheckMenuItem::with_id(
+    let open_dashboard = MenuItem::with_id(
         &app,
-        "pet_toggle_character",
-        "显示桌宠形象（取消则仅显轮播窗）",
+        "pet_open_dashboard",
+        if zh { "打开主窗口" } else { "Open YuLiang" },
         true,
-        settings.pet_character_visible,
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
-    let is_starfleet = settings.active_live2d_model_id.as_deref() == Some("builtin:starfleet");
-    let switch_builtin_label = if is_starfleet {
-        "切换桌宠形象 → 粮宝小仓鼠"
-    } else {
-        "切换桌宠形象 → 星巡机甲 Nova-7"
-    };
-    let switch_builtin = MenuItem::with_id(
+    let interact_item = MenuItem::with_id(
         &app,
-        "pet_switch_builtin",
-        switch_builtin_label,
+        "pet_interact",
+        if zh { "与桌宠互动" } else { "Play with Pet" },
         true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let refresh_now = MenuItem::with_id(
+        &app,
+        "pet_refresh_now",
+        if zh { "刷新额度" } else { "Refresh Quotas" },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let sep1 = PredefinedMenuItem::separator(&app).map_err(|e| e.to_string())?;
+
+    // Submenu: Appearance & Display
+    let is_starfleet = settings.active_live2d_model_id.as_deref() == Some("builtin:starfleet");
+    let switch_builtin_label = match (zh, is_starfleet) {
+        (true, true) => "切换形象：粮宝",
+        (true, false) => "切换形象：星巡 Nova-7",
+        (false, true) => "Switch Mascot: LiangBao",
+        (false, false) => "Switch Mascot: Nova-7",
+    };
+    let switch_builtin =
+        MenuItem::with_id(&app, "pet_switch_builtin", switch_builtin_label, true, None::<&str>)
+            .map_err(|e| e.to_string())?;
+    let toggle_character = CheckMenuItem::with_id(
+        &app,
+        "pet_toggle_character",
+        if zh { "显示桌宠" } else { "Show Mascot" },
+        true,
+        settings.pet_character_visible,
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
     let toggle_carousel = CheckMenuItem::with_id(
         &app,
         "pet_toggle_carousel",
-        "显示底部余粮轮播",
+        if zh { "底部额度条" } else { "Quota Bar" },
         true,
         settings.pet_carousel_enabled,
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
-    let next_carousel = MenuItem::with_id(
-        &app,
-        "pet_next_carousel",
-        "切换下一条额度",
-        settings.pet_carousel_enabled || !settings.pet_character_visible,
-        None::<&str>,
-    )
-    .map_err(|e| e.to_string())?;
-    let config_carousel = MenuItem::with_id(
-        &app,
-        "pet_open_carousel_settings",
-        "配置轮播列表...",
-        true,
-        None::<&str>,
-    )
-    .map_err(|e| e.to_string())?;
-    let sep2 = PredefinedMenuItem::separator(&app).map_err(|e| e.to_string())?;
     let toggle_display_mode = CheckMenuItem::with_id(
         &app,
         "pet_toggle_display_mode",
-        "用量视角（取消为余量视角）",
+        if zh { "按已用量显示" } else { "Show Used Quota" },
         true,
         settings.quota_display_mode == "used",
         None::<&str>,
@@ -869,104 +872,142 @@ fn show_pet_context_menu(app: AppHandle, state: State<'_, AppState>) -> Result<(
     let toggle_always_on_top = CheckMenuItem::with_id(
         &app,
         "pet_toggle_always_on_top",
-        "悬浮窗始终置顶",
+        if zh { "始终置顶" } else { "Always on Top" },
         true,
         settings.pet_always_on_top,
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
+    let appearance_sep = PredefinedMenuItem::separator(&app).map_err(|e| e.to_string())?;
+    let next_carousel = MenuItem::with_id(
+        &app,
+        "pet_next_carousel",
+        if zh { "下一条额度" } else { "Next Quota" },
+        settings.pet_carousel_enabled || !settings.pet_character_visible,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let config_carousel = MenuItem::with_id(
+        &app,
+        "pet_open_carousel_settings",
+        if zh { "轮播设置..." } else { "Carousel Settings..." },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+
+    let appearance_sub = Submenu::with_items(
+        &app,
+        if zh { "显示与外观" } else { "Appearance" },
+        true,
+        &[
+            &switch_builtin,
+            &toggle_character,
+            &toggle_carousel,
+            &toggle_display_mode,
+            &toggle_always_on_top,
+            &appearance_sep,
+            &next_carousel,
+            &config_carousel,
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+
+    // Submenu: Screen Edge Docking
+    let cur_dock = state.pet_dock.current_state();
     let toggle_edge_dock = CheckMenuItem::with_id(
         &app,
         "pet_toggle_edge_dock",
-        "贴边自动吸附躲藏（悬停跳出）",
+        if zh { "靠近边缘自动吸附" } else { "Auto Edge Dock" },
         true,
         settings.pet_edge_dock_enabled,
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
-    let cur_dock = state.pet_dock.current_state();
-    let dock_right = MenuItem::with_id(
-        &app,
-        "pet_dock_right",
-        if cur_dock.edge == "right" {
-            "✓ 贴右侧边缘观察中"
-        } else {
-            "吸附到右侧边缘"
-        },
-        true,
-        None::<&str>,
-    )
-    .map_err(|e| e.to_string())?;
-    let dock_left = MenuItem::with_id(
+    let dock_sep = PredefinedMenuItem::separator(&app).map_err(|e| e.to_string())?;
+    let dock_left = CheckMenuItem::with_id(
         &app,
         "pet_dock_left",
-        if cur_dock.edge == "left" {
-            "✓ 贴左侧边缘观察中"
-        } else {
-            "吸附到左侧边缘"
-        },
+        if zh { "左侧" } else { "Left Edge" },
         true,
+        cur_dock.edge == "left",
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
-    let dock_top = MenuItem::with_id(
+    let dock_right = CheckMenuItem::with_id(
+        &app,
+        "pet_dock_right",
+        if zh { "右侧" } else { "Right Edge" },
+        true,
+        cur_dock.edge == "right",
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let dock_top = CheckMenuItem::with_id(
         &app,
         "pet_dock_top",
-        if cur_dock.edge == "top" {
-            "✓ 贴顶部边缘观察中"
-        } else {
-            "吸附到顶部边缘"
-        },
+        if zh { "顶部" } else { "Top Edge" },
         true,
+        cur_dock.edge == "top",
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
-    let dock_bottom = MenuItem::with_id(
+    let dock_bottom = CheckMenuItem::with_id(
         &app,
         "pet_dock_bottom",
-        if cur_dock.edge == "bottom" {
-            "✓ 贴底部边缘观察中"
-        } else {
-            "吸附到底部边缘"
-        },
+        if zh { "底部" } else { "Bottom Edge" },
         true,
+        cur_dock.edge == "bottom",
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
+    let dock_sep2 = PredefinedMenuItem::separator(&app).map_err(|e| e.to_string())?;
     let undock_item = MenuItem::with_id(
         &app,
         "pet_undock",
-        "取消贴边（恢复自由悬浮）",
+        if zh { "取消贴边" } else { "Undock" },
         cur_dock.edge != "none",
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
-    let sep3 = PredefinedMenuItem::separator(&app).map_err(|e| e.to_string())?;
-    let hide_pet =
-        MenuItem::with_id(&app, "pet_hide", "隐藏整个悬浮窗", true, None::<&str>)
-            .map_err(|e| e.to_string())?;
+
+    let dock_sub = Submenu::with_items(
+        &app,
+        if zh { "屏幕贴边" } else { "Screen Edge" },
+        true,
+        &[
+            &toggle_edge_dock,
+            &dock_sep,
+            &dock_left,
+            &dock_right,
+            &dock_top,
+            &dock_bottom,
+            &dock_sep2,
+            &undock_item,
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let sep2 = PredefinedMenuItem::separator(&app).map_err(|e| e.to_string())?;
+    let hide_pet = MenuItem::with_id(
+        &app,
+        "pet_hide",
+        if zh { "隐藏桌宠" } else { "Hide Pet" },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
 
     let menu = Menu::with_items(
         &app,
         &[
             &open_dashboard,
+            &interact_item,
             &refresh_now,
             &sep1,
-            &toggle_character,
-            &switch_builtin,
-            &toggle_carousel,
-            &next_carousel,
-            &config_carousel,
+            &appearance_sub,
+            &dock_sub,
             &sep2,
-            &toggle_display_mode,
-            &toggle_always_on_top,
-            &toggle_edge_dock,
-            &dock_right,
-            &dock_left,
-            &dock_top,
-            &dock_bottom,
-            &undock_item,
-            &sep3,
             &hide_pet,
         ],
     )
@@ -974,6 +1015,43 @@ fn show_pet_context_menu(app: AppHandle, state: State<'_, AppState>) -> Result<(
 
     pet.popup_menu(&menu).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[tauri::command]
+fn get_system_locale() -> String {
+    i18n::detect_system_locale()
+}
+
+#[tauri::command]
+fn list_custom_locales(state: State<'_, AppState>) -> Result<Vec<i18n::CustomLocalePack>, String> {
+    i18n::list_custom_locales(state.storage.data_dir())
+}
+
+#[tauri::command]
+fn import_custom_locale(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    source_path: String,
+) -> Result<i18n::CustomLocalePack, String> {
+    let pack = i18n::import_custom_locale(&PathBuf::from(source_path), state.storage.data_dir())?;
+    let _ = app.emit("locales://updated", ());
+    Ok(pack)
+}
+
+#[tauri::command]
+fn delete_custom_locale(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    code: String,
+) -> Result<(), String> {
+    i18n::delete_custom_locale(&code, state.storage.data_dir())?;
+    let _ = app.emit("locales://updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+fn export_locale_template(target_path: String, content: String) -> Result<(), String> {
+    i18n::write_locale_template(&PathBuf::from(target_path), &content)
 }
 
 #[tauri::command]
@@ -1999,66 +2077,145 @@ fn broadcast_state_updates(app: &AppHandle, storage: &Arc<AppStorage>, reset_ids
     }
 }
 
-fn setup_tray(app: &tauri::App, storage: &AppStorage) -> tauri::Result<()> {
-    let open_item = MenuItem::with_id(app, "open_dashboard", "打开账号总览面板", true, None::<&str>)?;
-    let pet_item = MenuItem::with_id(app, "toggle_pet", "显示 / 隐藏 Live2D 桌宠", true, None::<&str>)?;
-    let sep_carousel = PredefinedMenuItem::separator(app)?;
-    let next_carousel_item =
-        MenuItem::with_id(app, "tray_next_carousel", "切换下一条顶部栏额度预览", true, None::<&str>)?;
-    let pause_carousel_item = MenuItem::with_id(
-        app,
-        "toggle_tray_carousel_pause",
-        "暂停 / 恢复顶部栏轮播",
-        true,
-        None::<&str>,
-    )?;
-    let toggle_tray_carousel_item = MenuItem::with_id(
-        app,
-        "toggle_tray_carousel_enabled",
-        "开启 / 关闭顶部栏预览轮播",
-        true,
-        None::<&str>,
-    )?;
-    let config_carousel_item =
-        MenuItem::with_id(app, "open_carousel_settings", "配置轮播列表...", true, None::<&str>)?;
-    let toggle_display_mode_item = MenuItem::with_id(
-        app,
-        "toggle_quota_display_mode",
-        "切换余量 / 用量显示视角",
-        true,
-        None::<&str>,
-    )?;
-    let sep_actions = PredefinedMenuItem::separator(app)?;
-    let refresh_item = MenuItem::with_id(app, "refresh_now", "立即刷新所有额度", true, None::<&str>)?;
-    let offline_item = MenuItem::with_id(app, "toggle_offline", "切换纯离线模式", true, None::<&str>)?;
-    let sep = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "quit_app", "退出余粮", true, None::<&str>)?;
+fn build_tray_menu<R: tauri::Runtime, M: tauri::Manager<R>>(
+    manager: &M,
+    settings: &AppSettings,
+) -> tauri::Result<Menu<R>> {
+    let zh = i18n::is_chinese_locale(&settings.language);
 
-    let menu = Menu::with_items(
-        app,
+    let open_item = MenuItem::with_id(
+        manager,
+        "open_dashboard",
+        if zh { "打开主窗口" } else { "Open YuLiang" },
+        true,
+        None::<&str>,
+    )?;
+    let pet_item = MenuItem::with_id(
+        manager,
+        "toggle_pet",
+        match (zh, settings.pet_visible) {
+            (true, true) => "隐藏桌宠",
+            (true, false) => "显示桌宠",
+            (false, true) => "Hide Pet",
+            (false, false) => "Show Pet",
+        },
+        true,
+        None::<&str>,
+    )?;
+    let refresh_item = MenuItem::with_id(
+        manager,
+        "refresh_now",
+        if zh { "刷新额度" } else { "Refresh Quotas" },
+        true,
+        None::<&str>,
+    )?;
+    let sep1 = PredefinedMenuItem::separator(manager)?;
+
+    // Submenu: Carousel & View
+    let next_carousel_item = MenuItem::with_id(
+        manager,
+        "tray_next_carousel",
+        if zh { "下一条" } else { "Next Quota" },
+        true,
+        None::<&str>,
+    )?;
+    let pause_carousel_item = MenuItem::with_id(
+        manager,
+        "toggle_tray_carousel_pause",
+        if zh { "暂停 / 恢复轮播" } else { "Pause / Resume" },
+        true,
+        None::<&str>,
+    )?;
+    let toggle_tray_carousel_item = CheckMenuItem::with_id(
+        manager,
+        "toggle_tray_carousel_enabled",
+        if zh { "状态栏轮播" } else { "Menu Bar Carousel" },
+        true,
+        settings.tray_carousel_enabled,
+        None::<&str>,
+    )?;
+    let toggle_display_mode_item = CheckMenuItem::with_id(
+        manager,
+        "toggle_quota_display_mode",
+        if zh { "按已用量显示" } else { "Show Used Quota" },
+        true,
+        settings.quota_display_mode == "used",
+        None::<&str>,
+    )?;
+    let carousel_sep = PredefinedMenuItem::separator(manager)?;
+    let config_carousel_item = MenuItem::with_id(
+        manager,
+        "open_carousel_settings",
+        if zh { "轮播设置..." } else { "Carousel Settings..." },
+        true,
+        None::<&str>,
+    )?;
+    let carousel_sub = Submenu::with_items(
+        manager,
+        if zh { "轮播与视角" } else { "Carousel & View" },
+        true,
         &[
-            &open_item,
-            &pet_item,
-            &sep_carousel,
             &next_carousel_item,
             &pause_carousel_item,
             &toggle_tray_carousel_item,
             &toggle_display_mode_item,
+            &carousel_sep,
             &config_carousel_item,
-            &sep_actions,
-            &refresh_item,
-            &offline_item,
-            &sep,
-            &quit_item,
         ],
     )?;
 
+    let offline_item = CheckMenuItem::with_id(
+        manager,
+        "toggle_offline",
+        if zh { "离线模式" } else { "Offline Mode" },
+        true,
+        settings.offline_mode,
+        None::<&str>,
+    )?;
+    let sep2 = PredefinedMenuItem::separator(manager)?;
+    let quit_item = MenuItem::with_id(
+        manager,
+        "quit_app",
+        if zh { "退出余粮" } else { "Quit YuLiang" },
+        true,
+        None::<&str>,
+    )?;
+
+    Menu::with_items(
+        manager,
+        &[
+            &open_item,
+            &pet_item,
+            &refresh_item,
+            &sep1,
+            &carousel_sub,
+            &offline_item,
+            &sep2,
+            &quit_item,
+        ],
+    )
+}
+
+fn refresh_tray_menu(app: &AppHandle, storage: &AppStorage) {
+    let settings = storage.get_settings().unwrap_or_default();
+    if let Some(tray) = app.tray_by_id("main-tray") {
+        if let Ok(menu) = build_tray_menu(app, &settings) {
+            let _ = tray.set_menu(Some(menu));
+        }
+    }
+}
+
+fn setup_tray(app: &tauri::App, storage: &AppStorage) -> tauri::Result<()> {
+    let settings = storage.get_settings().unwrap_or_default();
+    let menu = build_tray_menu(app, &settings)?;
+
     let (initial_title, initial_tooltip) = compute_tray_title_and_tooltip(storage, 0, false)
         .unwrap_or_else(|| {
-            (
-                "余粮".to_string(),
-                "余粮 (YuLiang) — 全平台大模型账号与额度管家".to_string(),
-            )
+            if i18n::is_chinese_locale(&settings.language) {
+                ("余粮".to_string(), "余粮 (YuLiang)".to_string())
+            } else {
+                ("YuLiang".to_string(), "YuLiang".to_string())
+            }
         });
 
     let mut builder = TrayIconBuilder::with_id("main-tray")
@@ -2071,6 +2228,9 @@ fn setup_tray(app: &tauri::App, storage: &AppStorage) -> tauri::Result<()> {
             "toggle_pet" => {
                 if let Some(state) = app.try_state::<AppState>() {
                     let _ = toggle_pet_window(app.clone(), state);
+                    if let Some(st) = app.try_state::<AppState>() {
+                        refresh_tray_menu(app, &st.storage);
+                    }
                 }
             }
             "tray_next_carousel" => {
@@ -2098,6 +2258,7 @@ fn setup_tray(app: &tauri::App, storage: &AppStorage) -> tauri::Result<()> {
                     if let Ok(mut s) = state.storage.get_settings() {
                         s.tray_carousel_enabled = !s.tray_carousel_enabled;
                         let _ = state.storage.save_settings(&s);
+                        refresh_tray_menu(app, &state.storage);
                         let _ = app.emit("settings://updated", &s);
                         state.bridge_hub.publish("settings-updated", &s);
                         broadcast_state_updates(app, &state.storage, &[]);
@@ -2113,6 +2274,7 @@ fn setup_tray(app: &tauri::App, storage: &AppStorage) -> tauri::Result<()> {
                             "used".to_string()
                         };
                         let _ = state.storage.save_settings(&s);
+                        refresh_tray_menu(app, &state.storage);
                         let _ = app.emit("settings://updated", &s);
                         state.bridge_hub.publish("settings-updated", &s);
                         broadcast_state_updates(app, &state.storage, &[]);
@@ -2134,6 +2296,7 @@ fn setup_tray(app: &tauri::App, storage: &AppStorage) -> tauri::Result<()> {
                     if let Ok(mut s) = state.storage.get_settings() {
                         s.offline_mode = !s.offline_mode;
                         let _ = state.storage.save_settings(&s);
+                        refresh_tray_menu(app, &state.storage);
                         let _ = app.emit("settings://updated", &s);
                         broadcast_state_updates(app, &state.storage, &[]);
                     }
@@ -2431,6 +2594,9 @@ pub fn run() {
         })
         .on_menu_event(|app, event| match event.id.as_ref() {
             "pet_open_dashboard" => show_main_window(app.clone()),
+            "pet_interact" => {
+                let _ = app.emit("pet://trigger-interact", ());
+            }
             "pet_refresh_now" => {
                 let handle = app.clone();
                 if let Some(state) = app.try_state::<AppState>() {
@@ -2622,6 +2788,11 @@ pub fn run() {
             set_pet_dock_popout,
             set_pet_dock_hold,
             dock_pet_to_edge,
+            get_system_locale,
+            list_custom_locales,
+            import_custom_locale,
+            delete_custom_locale,
+            export_locale_template,
         ])
         .run(tauri::generate_context!())
         .expect("error while running YuLiang");

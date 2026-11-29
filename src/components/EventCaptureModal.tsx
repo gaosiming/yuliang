@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { api, isTauriRuntime } from "../api";
+import { useI18n } from "../i18n";
 import { PET_ACTIONS, PET_MOODS, type PetActionId } from "./petMotion";
 import type {
   AccountRecord,
@@ -40,7 +41,8 @@ interface EventCaptureModalProps {
   settings: AppSettings;
   accounts: AccountRecord[];
   onSettingsChange: (next: AppSettings) => Promise<void>;
-  onClose: () => void;
+  onClose?: () => void;
+  embedded?: boolean;
 }
 
 const DEFAULT_OS_PROXY_CONFIG: OsNotificationProxyConfig = {
@@ -83,7 +85,10 @@ export const EventCaptureModal: React.FC<EventCaptureModalProps> = ({
   accounts,
   onSettingsChange,
   onClose,
+  embedded = false,
 }) => {
+  const { locale } = useI18n();
+  const isZh = locale.toLowerCase().startsWith("zh");
   const [tab, setTab] = useState<"os_proxy" | "accounts" | "rules" | "live">("os_proxy");
   const [watchedAccounts, setWatchedAccounts] = useState<WatchedAccountSource[]>([]);
   const [rules, setRules] = useState<EventCaptureRule[]>([]);
@@ -342,25 +347,26 @@ const res = await fetch(\`\${trust.baseUrl}/api/v1/broadcast/pair\`, {
 const { token } = await res.json(); // HTTP 200 立即返回，零弹窗打扰，保存复用`;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-5xl max-h-[90vh] bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+    <div
+      className={
+        embedded
+          ? "w-full max-w-5xl space-y-4 pb-10"
+          : "fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+      }
+    >
+      <div
+        className={
+          embedded
+            ? "w-full bg-[#111622] border border-white/[0.07] rounded-2xl flex flex-col overflow-hidden"
+            : "w-full max-w-5xl max-h-[90vh] bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+        }
+      >
         {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-500/20 to-violet-500/25 border border-cyan-400/35 flex items-center justify-center">
-              <Radar className="w-5 h-5 text-cyan-300" />
-            </div>
-            <div>
-              <h2 className="text-base font-bold text-white flex items-center gap-2">
-                自定义事件捕捉 & 本地大模型通知中心
-                <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-cyan-300">
-                  AGY / Claude / Codex + 全账号
-                </span>
-              </h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                自动捕捉本地已扫描/已添加大模型账号的任务完成、等待确认、429 限流与额度变动，实时通过桌宠提醒
-              </p>
-            </div>
+        <div className="px-5 py-4 border-b border-white/[0.06] flex items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold tracking-tight text-slate-100">
+              {isZh ? "通知与事件" : "Notifications & Events"}
+            </h2>
           </div>
 
           <div className="flex items-center gap-2">
@@ -368,81 +374,89 @@ const { token } = await res.json(); // HTTP 200 立即返回，零弹窗打扰�
               onClick={() =>
                 onSettingsChange({ ...settings, eventCaptureEnabled: !captureEnabled })
               }
-              className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition ${
                 captureEnabled
-                  ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
-                  : "bg-slate-800 border-slate-700 text-slate-400"
+                  ? "bg-emerald-500/12 border-emerald-500/35 text-emerald-300"
+                  : "bg-white/[0.04] border-white/[0.08] text-slate-400"
               }`}
             >
-              {captureEnabled ? "● 事件捕捉运行中" : "○ 已暂停捕捉"}
+              {captureEnabled
+                ? isZh
+                  ? "运行中"
+                  : "Active"
+                : isZh
+                ? "已暂停"
+                : "Paused"}
             </button>
-            <button
-              onClick={onClose}
-              className="p-2 rounded-xl hover:bg-slate-800 text-slate-400 hover:text-white transition"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            {!embedded && onClose && (
+              <button
+                onClick={onClose}
+                className="p-2 rounded-lg hover:bg-white/[0.08] text-slate-400 hover:text-white transition"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
 
         {/* Toast */}
         {toast && (
-          <div className="mx-6 mt-3 px-3.5 py-2 rounded-xl bg-cyan-500/15 border border-cyan-400/35 text-xs text-cyan-100 flex items-center gap-2">
-            <Sparkles className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+          <div className="mx-5 mt-3 px-3.5 py-2 rounded-xl bg-sky-500/12 border border-sky-400/25 text-xs text-sky-100 flex items-center gap-2">
+            <Sparkles className="w-3.5 h-3.5 text-sky-300 shrink-0" />
             <span>{toast}</span>
           </div>
         )}
 
         {/* Tabs */}
-        <div className="px-6 pt-3 border-b border-slate-800 flex flex-wrap items-center gap-2">
+        <div className="px-5 pt-2.5 border-b border-white/[0.06] flex flex-wrap items-center gap-1.5">
           <button
             onClick={() => setTab("os_proxy")}
-            className={`px-3.5 py-2 text-xs font-semibold border-b-2 transition flex items-center gap-1.5 ${
+            className={`px-3 py-2 text-xs font-medium border-b-2 transition flex items-center gap-1.5 ${
               tab === "os_proxy"
-                ? "border-cyan-400 text-cyan-300"
+                ? "border-sky-400 text-slate-100"
                 : "border-transparent text-slate-400 hover:text-slate-200"
             }`}
           >
             <BellRing className="w-3.5 h-3.5" />
-            系统通知代理 (托管广播)
+            {isZh ? "系统通知代理" : "System Proxy"}
             {osProxyStatus && osProxyStatus.proxiedCount > 0 && (
-              <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-cyan-500/20 text-cyan-200 text-[10px] font-mono">
+              <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-white/[0.08] text-slate-200 text-[10px] font-mono">
                 {osProxyStatus.proxiedCount}
               </span>
             )}
           </button>
           <button
             onClick={() => setTab("accounts")}
-            className={`px-3.5 py-2 text-xs font-semibold border-b-2 transition flex items-center gap-1.5 ${
+            className={`px-3 py-2 text-xs font-medium border-b-2 transition flex items-center gap-1.5 ${
               tab === "accounts"
-                ? "border-cyan-400 text-cyan-300"
+                ? "border-sky-400 text-slate-100"
                 : "border-transparent text-slate-400 hover:text-slate-200"
             }`}
           >
             <Activity className="w-3.5 h-3.5" />
-            已关联本地大模型账号 ({watchedAccounts.length})
+            {isZh ? "账号监听" : "Accounts"} ({watchedAccounts.length})
           </button>
           <button
             onClick={() => setTab("rules")}
-            className={`px-3.5 py-2 text-xs font-semibold border-b-2 transition flex items-center gap-1.5 ${
+            className={`px-3 py-2 text-xs font-medium border-b-2 transition flex items-center gap-1.5 ${
               tab === "rules"
-                ? "border-cyan-400 text-cyan-300"
+                ? "border-sky-400 text-slate-100"
                 : "border-transparent text-slate-400 hover:text-slate-200"
             }`}
           >
             <FileSearch className="w-3.5 h-3.5" />
-            自定义捕捉规则 ({rules.filter((r) => r.enabled).length}/{rules.length})
+            {isZh ? "捕捉规则" : "Rules"} ({rules.filter((r) => r.enabled).length}/{rules.length})
           </button>
           <button
             onClick={() => setTab("live")}
-            className={`px-3.5 py-2 text-xs font-semibold border-b-2 transition flex items-center gap-1.5 ${
+            className={`px-3 py-2 text-xs font-medium border-b-2 transition flex items-center gap-1.5 ${
               tab === "live"
-                ? "border-cyan-400 text-cyan-300"
+                ? "border-sky-400 text-slate-100"
                 : "border-transparent text-slate-400 hover:text-slate-200"
             }`}
           >
             <ShieldCheck className="w-3.5 h-3.5" />
-            无打扰授权 & 实时捕捉流
+            {isZh ? "授权与日志" : "Trust & Log"}
             {pendingPairings.length > 0 && (
               <span className="ml-1 px-1.5 py-0.2 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold">
                 {pendingPairings.length}

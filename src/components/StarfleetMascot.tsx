@@ -1,9 +1,10 @@
 import React, { useId } from "react";
 import type { PetMood } from "../types";
-import { usePetMotionRig, type PetActionId } from "./petMotion";
+import { usePetMotionRig, type PetActionId, type QuotaEnergyTier } from "./petMotion";
 
 export interface StarfleetMascotProps {
   mood: PetMood;
+  quotaTier?: QuotaEnergyTier;
   sizeClass?: string;
   showAura?: boolean;
   animated?: boolean;
@@ -26,6 +27,7 @@ export interface StarfleetMascotProps {
  */
 export const StarfleetMascot: React.FC<StarfleetMascotProps> = ({
   mood,
+  quotaTier,
   sizeClass = "w-36 h-36",
   showAura = true,
   animated = true,
@@ -52,6 +54,7 @@ export const StarfleetMascot: React.FC<StarfleetMascotProps> = ({
   const { containerRef, lookX, lookY, isBlinking, isHovered, activeAction, handlers } =
     usePetMotionRig({
       mood,
+      quotaTier,
       animated,
       interactive,
       autoIdleActions,

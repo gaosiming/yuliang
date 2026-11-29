@@ -314,6 +314,8 @@ export interface AppSettings {
   broadcastPairingMode?: BroadcastPairingMode;
   eventCaptureEnabled?: boolean;
   petEdgeDockEnabled?: boolean;
+  language?: string;
+  petDoubleClickAction?: "interact" | "open_dashboard";
 }
 
 export interface DashboardSummary {
@@ -531,6 +533,11 @@ export interface PetDockState {
   triggeredBy?: string;
 }
 
-
-
-
+export interface CustomLocalePack {
+  code: string;
+  name: string;
+  nativeName: string;
+  author?: string | null;
+  version?: string | null;
+  messages: Record<string, string>;
+}

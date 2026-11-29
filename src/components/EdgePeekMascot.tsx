@@ -1,6 +1,7 @@
 import React from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type { BuiltInMascotId } from "./petMotion";
+import { useI18n } from "../i18n";
 import type { CustomPetPackManifest, PetDockEdge, PetMood } from "../types";
 
 interface EdgePeekMascotProps {
@@ -44,6 +45,7 @@ export const EdgePeekMascot: React.FC<EdgePeekMascotProps> = ({
   onPointerDown,
   onContextMenu,
 }) => {
+  const { t } = useI18n();
   // Base artwork is drawn peeking UPWARD from the bottom rim (y=72 is the screen edge).
   // Rotating cleanly aligns paws flush to any of the 4 monitor edges:
   //   bottom => 0deg   (paws grip bottom edge, peeks upward)
@@ -82,7 +84,7 @@ export const EdgePeekMascot: React.FC<EdgePeekMascotProps> = ({
       onPointerDown={onPointerDown}
       onContextMenu={onContextMenu}
       className={`w-screen h-screen bg-transparent flex ${alignClass} overflow-hidden relative select-none cursor-pointer group`}
-      title="余粮办公搭子正在贴边悄悄守护 · 移入鼠标唤醒 · 拖拽脱离边缘 · 右键菜单"
+      title={t("pet.window.peekHint")}
     >
       {/* Tiny unobtrusive health / unread dot */}
       <span
