@@ -1,8 +1,11 @@
 [package]
 name = "yuliang"
 version = "0.1.0"
-description = "余粮 (YuLiang) — Cross-platform local-first LLM account manager, universal quota scanner, reset reminder, system tray & Live2D desktop pet"
+description = "YuLiang (余粮) — Local-first cross-platform AI quota tracker, system tray ticker & stealth edge-docking desktop pet."
 authors = ["YuLiang Contributors"]
+license = "MIT"
+repository = "https://github.com/gaosiming/yuliang"
+homepage = "https://gaosiming.github.io/yuliang/"
 edition = "2021"
 
 [lib]
