@@ -18,6 +18,8 @@ import type {
   OsNotificationProxyStatus,
   PendingPairingRequest,
   PetBroadcastMessage,
+  PetDockEdge,
+  PetDockState,
   PetStatePayload,
   ProviderSpec,
   ProxiedOsNotification,
@@ -136,6 +138,11 @@ export const api = {
       body: params.body ?? null,
       bypassFilter: params.bypassFilter ?? false,
     }),
+  getPetDockState: () => invoke<PetDockState>("get_pet_dock_state"),
+  evaluatePetEdgeDock: () => invoke<PetDockState>("evaluate_pet_edge_dock"),
+  setPetDockPopout: (poppedOut: boolean) =>
+    invoke<PetDockState>("set_pet_dock_popout", { poppedOut }),
+  dockPetToEdge: (edge: PetDockEdge) => invoke<PetDockState>("dock_pet_to_edge", { edge }),
 };
 
 export function formatCountdown(isoDate: string | null, nowMs: number): string {

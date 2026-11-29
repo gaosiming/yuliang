@@ -313,6 +313,7 @@ export interface AppSettings {
   petCharacterVisible: boolean;
   broadcastPairingMode?: BroadcastPairingMode;
   eventCaptureEnabled?: boolean;
+  petEdgeDockEnabled?: boolean;
 }
 
 export interface DashboardSummary {
@@ -519,6 +520,14 @@ export interface OsNotificationProxyStatus {
   proxiedCount: number;
   discoveredApps: DiscoveredNotifyApp[];
 }
+
+export type PetDockEdge = "none" | "left" | "right" | "top" | "bottom";
+
+export interface PetDockState {
+  edge: PetDockEdge;
+  peeking: boolean;
+}
+
 
 
 

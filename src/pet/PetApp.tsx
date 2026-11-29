@@ -29,6 +29,7 @@ import {
   resolveBuiltInMascotId,
   type PetActionId,
 } from "../components/petMotion";
+import { EdgePeekMascot } from "../components/EdgePeekMascot";
 import { StarfleetMascot } from "../components/StarfleetMascot";
 import { YuLiangMascot } from "../components/YuLiangMascot";
 import type {
@@ -40,6 +41,7 @@ import type {
   PetAlertEvent,
   PetBroadcastMessage,
   PetBroadcastOption,
+  PetDockState,
   PetMood,
   PetStatePayload,
   QuotaDisplayMode,
@@ -111,6 +113,9 @@ export const PetApp: React.FC = () => {
   const [activeModel, setActiveModel] = useState<Live2DModelInfo | null>(null);
   const [activePack, setActivePack] = useState<CustomPetPackManifest | null>(null);
   const [live2dLoaded, setLive2dLoaded] = useState(false);
+  const [dockState, setDockState] = useState<PetDockState>({ edge: "none", peeking: false });
+  const [popoutGreeting, setPopoutGreeting] = useState<string | null>(null);
+  const [popoutAnimKey, setPopoutAnimKey] = useState(0);
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const live2dModelRef = useRef<{
     motion?: (group: string, index?: number) => Promise<boolean> | void;
@@ -118,6 +123,10 @@ export const PetApp: React.FC = () => {
   } | null>(null);
   const alertTimerRef = useRef<number | null>(null);
   const broadcastActionTimerRef = useRef<number | null>(null);
+  const retractTimerRef = useRef<number | null>(null);
+  const greetingTimerRef = useRef<number | null>(null);
+  const isHoveredRef = useRef(false);
+  const isDraggingRef = useRef(false);
   const dragOriginRef = useRef<{ x: number; y: number } | null>(null);
 
   const pulseBroadcastAction = (rawAction: string | null | undefined, ms = 2400) => {
@@ -142,16 +151,18 @@ export const PetApp: React.FC = () => {
   const loadPetAndModel = async () => {
     if (!isTauriRuntime()) return;
     try {
-      const [state, models, pack, accs, cfg] = await Promise.all([
+      const [state, models, pack, accs, cfg, dock] = await Promise.all([
         api.getPetState(),
         api.listLive2dModels(),
         api.getActivePetPack(),
         api.listAccounts(),
         api.getSettings(),
+        api.getPetDockState(),
       ]);
       setPetState(state);
       setAccounts(accs);
       setSettings(cfg);
+      setDockState(dock);
       const selectedId = cfg.activeLive2dModelId ?? state.activeModelId;
       const found =
         selectedId && selectedId !== BUILTIN_STARFLEET_ID
@@ -180,6 +191,9 @@ export const PetApp: React.FC = () => {
       }),
       listen<AppSettings>("settings://updated", (e) => {
         setSettings(e.payload);
+      }),
+      listen<PetDockState>("pet://dock-changed", (e) => {
+        setDockState(e.payload);
       }),
       listen<PetAlertEvent>("pet://alert", (e) => {
         setActiveAlert(e.payload);
@@ -236,6 +250,8 @@ export const PetApp: React.FC = () => {
       window.clearInterval(clock);
       if (alertTimerRef.current) window.clearTimeout(alertTimerRef.current);
       if (broadcastActionTimerRef.current) window.clearTimeout(broadcastActionTimerRef.current);
+      if (retractTimerRef.current) window.clearTimeout(retractTimerRef.current);
+      if (greetingTimerRef.current) window.clearTimeout(greetingTimerRef.current);
       unsubs.forEach((p) => p.then((fn) => fn()));
     };
   }, []);
@@ -359,14 +375,89 @@ export const PetApp: React.FC = () => {
     }
   };
 
+  const clearPendingRetract = () => {
+    if (retractTimerRef.current) {
+      window.clearTimeout(retractTimerRef.current);
+      retractTimerRef.current = null;
+    }
+  };
+
+  const triggerJoyfulPopout = async (withGreeting = true) => {
+    clearPendingRetract();
+    isHoveredRef.current = true;
+    if (!isTauriRuntime()) return;
+    if (dockState.edge !== "none" && dockState.peeking) {
+      setPopoutAnimKey((k) => k + 1);
+      pulseBroadcastAction("happy_spin", 1700);
+      if (withGreeting) {
+        const isStarfleet =
+          resolveBuiltInMascotId(settings?.activeLive2dModelId ?? petState.activeModelId) ===
+          "starfleet";
+        const greeting = isStarfleet ? "随时待命！⚡" : "来啦！✨";
+        setPopoutGreeting(greeting);
+        if (greetingTimerRef.current) window.clearTimeout(greetingTimerRef.current);
+        greetingTimerRef.current = window.setTimeout(() => setPopoutGreeting(null), 1650);
+      }
+      try {
+        const next = await api.setPetDockPopout(true);
+        setDockState(next);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const scheduleAutoRetract = (delayMs = 540) => {
+    clearPendingRetract();
+    if (!isTauriRuntime()) return;
+    if (dockState.edge === "none" || dockState.peeking) return;
+    retractTimerRef.current = window.setTimeout(async () => {
+      retractTimerRef.current = null;
+      if (
+        isHoveredRef.current ||
+        isDraggingRef.current ||
+        Boolean(pairingQueue[0] || broadcastQueue[0] || activeAlert || debugPreview)
+      ) {
+        return;
+      }
+      try {
+        const next = await api.setPetDockPopout(false);
+        setDockState(next);
+      } catch {
+        // ignore
+      }
+    }, delayMs);
+  };
+
+  const handleRootMouseEnter = () => {
+    isHoveredRef.current = true;
+    clearPendingRetract();
+    handleMouseEnterInteractive();
+  };
+
+  const handleRootMouseLeave = () => {
+    isHoveredRef.current = false;
+    if (dockState.edge !== "none" && !dockState.peeking) {
+      scheduleAutoRetract(520);
+    }
+  };
+
   const handleStartDragImmediate = async (e: React.MouseEvent) => {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement | null)?.closest("button")) return;
     if (isTauriRuntime()) {
+      clearPendingRetract();
+      isDraggingRef.current = true;
       try {
         await getCurrentWindow().startDragging();
       } catch {
         // ignore drag cancel
+      } finally {
+        isDraggingRef.current = false;
+        api
+          .evaluatePetEdgeDock()
+          .then(setDockState)
+          .catch(() => {});
       }
     }
   };
@@ -385,10 +476,18 @@ export const PetApp: React.FC = () => {
     if (dx >= 5 || dy >= 5) {
       dragOriginRef.current = null;
       if (isTauriRuntime()) {
+        clearPendingRetract();
+        isDraggingRef.current = true;
         try {
           await getCurrentWindow().startDragging();
         } catch {
           // ignore drag cancel
+        } finally {
+          isDraggingRef.current = false;
+          api
+            .evaluatePetEdgeDock()
+            .then(setDockState)
+            .catch(() => {});
         }
       }
     }
@@ -414,6 +513,7 @@ export const PetApp: React.FC = () => {
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    clearPendingRetract();
     if (isTauriRuntime()) {
       api.showPetContextMenu().catch(() => {});
     }
@@ -422,6 +522,30 @@ export const PetApp: React.FC = () => {
   const activePairing = pairingQueue[0] || null;
   const activeBroadcast = !activePairing ? broadcastQueue[0] || null : null;
   const hasInteractiveBubble = Boolean(activePairing || activeBroadcast);
+
+  // Auto pop-out when any notification/broadcast/alert arrives while stealth-peeking,
+  // and gently tuck back once dismissed if the mouse isn't hovering.
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const needsVisible = hasInteractiveBubble || Boolean(activeAlert) || Boolean(debugPreview);
+    if (needsVisible) {
+      clearPendingRetract();
+      if (dockState.edge !== "none" && dockState.peeking) {
+        setPopoutAnimKey((k) => k + 1);
+        api
+          .setPetDockPopout(true)
+          .then(setDockState)
+          .catch(() => {});
+      }
+    } else if (
+      dockState.edge !== "none" &&
+      !dockState.peeking &&
+      !isHoveredRef.current &&
+      !isDraggingRef.current
+    ) {
+      scheduleAutoRetract(680);
+    }
+  }, [hasInteractiveBubble, activeAlert, debugPreview, dockState.edge, dockState.peeking]);
 
   // Dynamically expand pet window upward when an interactive dialogue bubble arrives,
   // and restore ultra-tight top-flush geometry immediately after dismissal.
@@ -534,10 +658,44 @@ export const PetApp: React.FC = () => {
   const debugSpeedScale = debugPreview?.speedScale ?? 1;
   const showCarouselArea = carouselEnabled || !characterVisible;
 
+  const isStealthPeeking =
+    dockState.edge !== "none" &&
+    dockState.peeking &&
+    !hasInteractiveBubble &&
+    !activeAlert &&
+    !debugPreview;
+
+  if (isStealthPeeking && dockState.edge !== "none") {
+    return (
+      <EdgePeekMascot
+        edge={dockState.edge}
+        mascot={effectiveBuiltInMascot}
+        mood={effectiveMood}
+        customPack={!live2dLoaded && !forceBuiltInPreview ? activePack : null}
+        unreadCount={broadcastQueue.length + pairingQueue.length}
+        onMouseEnter={() => {
+          handleMouseEnterInteractive();
+          triggerJoyfulPopout(true);
+        }}
+        onMouseDown={handleCharacterMouseDown}
+        onMouseMove={handleCharacterMouseMove}
+        onMouseUp={handleCharacterMouseUp}
+        onContextMenu={handleContextMenu}
+      />
+    );
+  }
+
+  const dockPopClass =
+    dockState.edge !== "none" && !dockState.peeking && popoutAnimKey > 0
+      ? `animate-dock-pop-${dockState.edge}`
+      : "";
+
   return (
     <div
+      onMouseEnter={handleRootMouseEnter}
+      onMouseLeave={handleRootMouseLeave}
       onContextMenu={handleContextMenu}
-      className={`w-screen h-screen bg-transparent flex flex-col items-center px-1.5 overflow-hidden relative ${
+      className={`w-screen h-screen bg-transparent flex flex-col items-center px-1.5 overflow-hidden relative ${dockPopClass} ${
         hasInteractiveBubble
           ? "justify-end pb-1"
           : characterVisible
@@ -545,6 +703,13 @@ export const PetApp: React.FC = () => {
           : "justify-center"
       }`}
     >
+      {/* Joyful Greeting Pill when popping out from stealth edge-dock */}
+      {popoutGreeting && !hasInteractiveBubble && !activeAlert && (
+        <div className="pointer-events-none absolute top-1 left-1/2 z-30 px-2.5 py-0.5 rounded-full bg-slate-950/92 border border-cyan-400/55 shadow-[0_4px_14px_rgba(0,0,0,0.65)] text-[11px] font-bold text-cyan-200 whitespace-nowrap animate-pet-greeting">
+          {popoutGreeting}
+        </div>
+      )}
+
       {/* Interactive Pairing Approval Bubble (Zero Silent Trust!) */}
       {activePairing && (
         <div

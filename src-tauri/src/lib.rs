@@ -5,6 +5,7 @@ mod event_capture;
 mod live2d;
 mod models;
 mod os_notification_proxy;
+mod pet_dock;
 mod providers;
 mod registry;
 mod scanners;
@@ -49,6 +50,7 @@ use crate::os_notification_proxy::{
     OsNotificationProxyConfig, OsNotificationProxyEngine, OsNotificationProxyStatus,
     ProxiedOsNotification, RawOsNotification,
 };
+use crate::pet_dock::{PetDockController, PetDockState};
 use crate::providers::{
     advance_periodic_reset_if_due, compute_next_reset_time, recompute_pct_and_health,
     refresh_account_quota,
@@ -64,6 +66,7 @@ pub struct AppState {
     pub broadcast_broker: BroadcastBroker,
     pub event_capture: EventCaptureEngine,
     pub os_notification_proxy: OsNotificationProxyEngine,
+    pub pet_dock: PetDockController,
     pub pet_bubble_extra_height: Arc<AtomicUsize>,
     pub tray_carousel_index: Arc<AtomicUsize>,
     pub tray_carousel_paused: Arc<AtomicBool>,
@@ -416,14 +419,16 @@ fn base_pet_window_size(settings: &AppSettings) -> (f64, f64) {
 }
 
 fn apply_pet_window_geometry(app: &AppHandle, settings: &AppSettings) {
-    if let Some(pet) = app.get_webview_window("pet") {
-        let (base_w, base_h) = base_pet_window_size(settings);
-        let extra_h = app
-            .try_state::<AppState>()
-            .map(|s| s.pet_bubble_extra_height.load(Ordering::Relaxed) as f64)
-            .unwrap_or(0.0);
-        let w = if extra_h > 0.0 { base_w.max(296.0) } else { base_w };
-        let _ = pet.set_size(tauri::LogicalSize::new(w, base_h + extra_h));
+    let base = base_pet_window_size(settings);
+    if let Some(state) = app.try_state::<AppState>() {
+        let extra_h = state.pet_bubble_extra_height.load(Ordering::Relaxed) as f64;
+        if !settings.pet_edge_dock_enabled && state.pet_dock.current_state().edge != "none" {
+            let _ = state.pet_dock.dock_to_edge(app, base, extra_h, "none");
+            return;
+        }
+        state.pet_dock.sync_geometry(app, base, extra_h, extra_h);
+    } else if let Some(pet) = app.get_webview_window("pet") {
+        let _ = pet.set_size(tauri::LogicalSize::new(base.0, base.1));
         let _ = pet.set_visible_on_all_workspaces(true);
     }
 }
@@ -448,26 +453,48 @@ fn set_pet_bubble_expanded(
         return Ok(());
     }
 
-    if let Some(pet) = app.get_webview_window("pet") {
-        let (base_w, base_h) = base_pet_window_size(&settings);
-        let scale = pet.scale_factor().unwrap_or(1.0);
-        let delta_logical = (target_extra as f64) - (prev_extra as f64);
-        let delta_physical = (delta_logical * scale).round() as i32;
-
-        if let Ok(pos) = pet.outer_position() {
-            let new_y = (pos.y - delta_physical).max(0);
-            let _ = pet.set_position(tauri::PhysicalPosition::new(pos.x, new_y));
-        }
-
-        let w = if target_extra > 0 {
-            base_w.max(296.0)
-        } else {
-            base_w
-        };
-        let _ = pet.set_size(tauri::LogicalSize::new(w, base_h + (target_extra as f64)));
-        let _ = pet.set_visible_on_all_workspaces(true);
-    }
+    let base = base_pet_window_size(&settings);
+    state
+        .pet_dock
+        .sync_geometry(&app, base, target_extra as f64, prev_extra as f64);
     Ok(())
+}
+
+#[tauri::command]
+fn get_pet_dock_state(state: State<'_, AppState>) -> PetDockState {
+    state.pet_dock.current_state()
+}
+
+#[tauri::command]
+fn evaluate_pet_edge_dock(app: AppHandle, state: State<'_, AppState>) -> PetDockState {
+    let settings = state.storage.get_settings().unwrap_or_default();
+    let base = base_pet_window_size(&settings);
+    let extra_h = state.pet_bubble_extra_height.load(Ordering::Relaxed) as f64;
+    state
+        .pet_dock
+        .evaluate_edge_snap(&app, &settings, base, extra_h)
+}
+
+#[tauri::command]
+fn set_pet_dock_popout(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    popped_out: bool,
+) -> PetDockState {
+    let settings = state.storage.get_settings().unwrap_or_default();
+    let base = base_pet_window_size(&settings);
+    let extra_h = state.pet_bubble_extra_height.load(Ordering::Relaxed) as f64;
+    state
+        .pet_dock
+        .set_popout(&app, base, extra_h, popped_out)
+}
+
+#[tauri::command]
+fn dock_pet_to_edge(app: AppHandle, state: State<'_, AppState>, edge: String) -> PetDockState {
+    let settings = state.storage.get_settings().unwrap_or_default();
+    let base = base_pet_window_size(&settings);
+    let extra_h = state.pet_bubble_extra_height.load(Ordering::Relaxed) as f64;
+    state.pet_dock.dock_to_edge(&app, base, extra_h, &edge)
 }
 
 const ICON_LIANGBAO_DOCK: &[u8] = include_bytes!("../icons/128x128@2x.png");
@@ -828,6 +855,72 @@ fn show_pet_context_menu(app: AppHandle, state: State<'_, AppState>) -> Result<(
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
+    let toggle_edge_dock = CheckMenuItem::with_id(
+        &app,
+        "pet_toggle_edge_dock",
+        "贴边自动吸附躲藏（悬停跳出）",
+        true,
+        settings.pet_edge_dock_enabled,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let cur_dock = state.pet_dock.current_state();
+    let dock_right = MenuItem::with_id(
+        &app,
+        "pet_dock_right",
+        if cur_dock.edge == "right" {
+            "✓ 贴右侧边缘观察中"
+        } else {
+            "吸附到右侧边缘"
+        },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let dock_left = MenuItem::with_id(
+        &app,
+        "pet_dock_left",
+        if cur_dock.edge == "left" {
+            "✓ 贴左侧边缘观察中"
+        } else {
+            "吸附到左侧边缘"
+        },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let dock_top = MenuItem::with_id(
+        &app,
+        "pet_dock_top",
+        if cur_dock.edge == "top" {
+            "✓ 贴顶部边缘观察中"
+        } else {
+            "吸附到顶部边缘"
+        },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let dock_bottom = MenuItem::with_id(
+        &app,
+        "pet_dock_bottom",
+        if cur_dock.edge == "bottom" {
+            "✓ 贴底部边缘观察中"
+        } else {
+            "吸附到底部边缘"
+        },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let undock_item = MenuItem::with_id(
+        &app,
+        "pet_undock",
+        "取消贴边（恢复自由悬浮）",
+        cur_dock.edge != "none",
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
     let sep3 = PredefinedMenuItem::separator(&app).map_err(|e| e.to_string())?;
     let hide_pet =
         MenuItem::with_id(&app, "pet_hide", "隐藏整个悬浮窗", true, None::<&str>)
@@ -847,6 +940,12 @@ fn show_pet_context_menu(app: AppHandle, state: State<'_, AppState>) -> Result<(
             &sep2,
             &toggle_display_mode,
             &toggle_always_on_top,
+            &toggle_edge_dock,
+            &dock_right,
+            &dock_left,
+            &dock_top,
+            &dock_bottom,
+            &undock_item,
             &sep3,
             &hide_pet,
         ],
@@ -2120,6 +2219,7 @@ pub fn run() {
             let broadcast_broker = BroadcastBroker::new();
             let event_capture = EventCaptureEngine::new();
             let os_notification_proxy = OsNotificationProxyEngine::new();
+            let pet_dock = PetDockController::new();
             let pet_bubble_extra_height = Arc::new(AtomicUsize::new(0));
 
             if let Ok(secret) = storage.get_or_init_local_trust_secret() {
@@ -2152,11 +2252,42 @@ pub fn run() {
                 broadcast_broker: broadcast_broker.clone(),
                 event_capture: event_capture.clone(),
                 os_notification_proxy: os_notification_proxy.clone(),
-                pet_bubble_extra_height,
+                pet_dock: pet_dock.clone(),
+                pet_bubble_extra_height: pet_bubble_extra_height.clone(),
                 tray_carousel_index: tray_carousel_index.clone(),
                 tray_carousel_paused: tray_carousel_paused.clone(),
                 tray_carousel_notify: tray_carousel_notify.clone(),
             });
+
+            // Auto-snap pet to any of the 4 screen edges when user finishes dragging it near an edge
+            if let Some(pet_win) = app.get_webview_window("pet") {
+                let dock_handle = app.handle().clone();
+                let dock_storage = storage.clone();
+                let dock_ctrl = pet_dock.clone();
+                let dock_extra = pet_bubble_extra_height.clone();
+                pet_win.on_window_event(move |event| {
+                    if let WindowEvent::Moved(_) = event {
+                        if dock_ctrl.is_programmatic_move() {
+                            return;
+                        }
+                        let seq = dock_ctrl.bump_move_seq();
+                        let h = dock_handle.clone();
+                        let st = dock_storage.clone();
+                        let ctrl = dock_ctrl.clone();
+                        let extra = dock_extra.clone();
+                        tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_millis(260)).await;
+                            if ctrl.current_move_seq() != seq || ctrl.is_programmatic_move() {
+                                return;
+                            }
+                            let cur_settings = st.get_settings().unwrap_or_default();
+                            let base = base_pet_window_size(&cur_settings);
+                            let extra_h = extra.load(Ordering::Relaxed) as f64;
+                            let _ = ctrl.evaluate_edge_snap(&h, &cur_settings, base, extra_h);
+                        });
+                    }
+                });
+            }
 
             // Cross-platform OS system notification proxy listener (macOS db2 / Windows wpndatabase / Linux D-Bus)
             spawn_os_notification_proxy_listener(
@@ -2379,6 +2510,40 @@ pub fn run() {
                     }
                 }
             }
+            "pet_toggle_edge_dock" => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    if let Ok(mut s) = state.storage.get_settings() {
+                        s.pet_edge_dock_enabled = !s.pet_edge_dock_enabled;
+                        let _ = state.storage.save_settings(&s);
+                        apply_pet_window_geometry(app, &s);
+                        let _ = app.emit("settings://updated", &s);
+                    }
+                }
+            }
+            "pet_dock_right" | "pet_dock_left" | "pet_dock_top" | "pet_dock_bottom"
+            | "pet_undock" => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    let target_edge = match event.id.as_ref() {
+                        "pet_dock_right" => "right",
+                        "pet_dock_left" => "left",
+                        "pet_dock_top" => "top",
+                        "pet_dock_bottom" => "bottom",
+                        _ => "none",
+                    };
+                    if let Ok(mut s) = state.storage.get_settings() {
+                        if target_edge != "none" && !s.pet_edge_dock_enabled {
+                            s.pet_edge_dock_enabled = true;
+                            let _ = state.storage.save_settings(&s);
+                            let _ = app.emit("settings://updated", &s);
+                        }
+                        let base = base_pet_window_size(&s);
+                        let extra_h = state.pet_bubble_extra_height.load(Ordering::Relaxed) as f64;
+                        let _ = state
+                            .pet_dock
+                            .dock_to_edge(app, base, extra_h, target_edge);
+                    }
+                }
+            }
             "pet_hide" => {
                 if let Some(state) = app.try_state::<AppState>() {
                     let _ = toggle_pet_window(app.clone(), state);
@@ -2441,6 +2606,10 @@ pub fn run() {
             clear_proxied_os_notifications,
             open_os_notification_permission_settings_cmd,
             trigger_test_os_notification_proxy,
+            get_pet_dock_state,
+            evaluate_pet_edge_dock,
+            set_pet_dock_popout,
+            dock_pet_to_edge,
         ])
         .run(tauri::generate_context!())
         .expect("error while running YuLiang");
